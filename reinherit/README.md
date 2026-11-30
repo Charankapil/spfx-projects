@@ -3,10 +3,11 @@
 <img src="assets/reinherit-logo-256.png" alt="ReInherit logo" width="96" align="right">
 
 **Find unique permissions and put SharePoint back on inherited permissions,
-in bulk, with a report of every change.** Pick sites, libraries, lists or
-folders, choose how deep to go, review what was found, and restore
-inheritance on all of it at once. It works on libraries with millions of
-files. No Azure app registration, no PowerShell, one `.sppkg`.
+in bulk, with a report of every change.** Install it on one site, then
+pick any site collection in the tenant, choose sites, libraries, lists or
+folders and how deep to go, review what was found, and restore inheritance
+on all of it at once. It works on libraries with millions of files. No
+Azure app registration, no PowerShell, one `.sppkg`.
 
 ![ReInherit restore report](docs/images/restore-report.png)
 <sub>Sample data from a fictional site collection.</sub>
@@ -21,6 +22,10 @@ in bulk.
 
 ## Highlights
 
+- **One page for every site collection.** Add the web part to one page,
+  for example on an admin site, and use **Change site** to work on any
+  site collection in the tenant: search by name, or paste any link from
+  the site. Reports for every site are kept in one place.
 - **Choose the scope.** A tree of the site collection: subsites, lists,
   libraries and folders, loaded as you expand it. Objects that have unique
   permissions now are tagged **Unique**. Select as many as you need.
@@ -53,6 +58,9 @@ in bulk.
 ## How it works
 
 ![Choose what to clean up](docs/images/choose-scope.png)
+
+0. **Pick the site collection.** The page opens on its own site. Click
+   **Change site** in the header to work on another one.
 
 1. **Choose scope.** Tick sites, libraries, lists or folders in the tree
    and set the options.
@@ -163,17 +171,50 @@ reloading the tab stops it (the browser asks first). If that happens, run
 the scan again: the objects that were already restored no longer have
 unique permissions, so only the rest are found.
 
+## Working on any site collection
+
+![Choose a site collection](docs/images/site-switcher.png)
+
+The header shows which site collection you're working on and what you're
+allowed to do there. **Change site** opens a panel where you can:
+
+- **Search** by name. This uses the search index, so it only lists sites
+  you can open, and a brand-new site may take a while to appear.
+- **Paste a link**: the site's address, or any link from it, such as a
+  library, folder, list or document. A subsite link opens its site
+  collection; you can then pick the subsite in the tree.
+- **Reopen a recent site.** The last eight sites you opened are
+  remembered in your browser.
+
+When you open a site, ReInherit checks your rights there. You need *Manage
+Permissions* (site owners have it) or site collection administrator rights
+to clean it up. On any other site you can browse but not restore, and the
+page says so.
+
+There is no extra setup and no elevated account: every call runs as you,
+through SPFx's `SPHttpClient`, which fetches a request digest for
+whichever site a change goes to. So a SharePoint admin who isn't a member
+of a site still needs to be made its site collection administrator first,
+exactly as they would in the SharePoint UI.
+
+Only sites on the same host name as the page can be opened. OneDrive sites
+(`-my.sharepoint.com`) are on another host the browser won't call.
+
 ## Reports
 
+![Reports for every site](docs/images/reports.png)
+
 Every scan, and the restore that follows it, is saved as a report in the
-**root site** of the site collection:
+**root site of the site collection hosting the page**, whichever site the
+run was for. That one page is the central record of every clean-up:
 
 - `SiteAssets/ReInherit/reinherit-report-<id>.json`: one file per run.
 - `SiteAssets/ReInherit/reinherit-index.json`: a short list of recent runs
   (the last 200), used by the **Reports** tab.
 
-The **Reports** tab lists past runs: when, who ran them, the scope, and how
-many objects were found, restored and failed. Open any run to see its full
+The **Reports** tab lists past runs: which site, when, who ran them, the
+scope, and how many objects were found, restored and failed. Filter it by
+site. Open any run to see its full
 report and export it to CSV.
 
 The CSV has one row per object: status, type, name, path, site, list, item
@@ -182,22 +223,25 @@ error message. Parts of the scope that could not be read are listed at the
 end.
 
 **Who can see the reports.** The `ReInherit` folder inherits the Site
-Assets library's permissions, which usually means site members can read
-it. A report can name files that had unique permissions and, with backup
-on, who had access to them. If that is too broad for your site, give the
-`ReInherit` folder its own permissions.
+Assets library's permissions on the hosting site, which usually means that
+site's members can read it. Because it collects reports for every site, a
+report can name files on other sites that had unique permissions and, with
+backup on, who had access to them. Host the web part on a site that only
+admins can open, or give the `ReInherit` folder its own permissions.
 
 ## Who can use it
 
-- **Restoring inheritance** needs *Manage Permissions* on the site (site
-  owners and site collection administrators have it). Everyone else sees
-  only the **Reports** tab.
+- **Restoring inheritance** on a site collection needs *Manage
+  Permissions* there (site owners have it) or site collection
+  administrator rights. This is checked for each site you open.
+- **Anyone who can open the page** can see the **Reports** tab.
 - Everything runs as the signed-in user. Subsites, lists and items the
   user can't manage return an error, which is recorded against that object
   or in the report's scan errors, and the rest of the run continues. Run it
   as a site collection administrator to cover everything.
-- Saving reports needs write access to the root site's Site Assets. If the
-  save fails, the report stays on screen and a warning says to export it.
+- Saving reports needs write access to Site Assets on the hosting site's
+  root. If the save fails, the report stays on screen and a warning says to
+  export it.
 
 ## Get started
 
@@ -205,9 +249,11 @@ on, who had access to them. If that is too broad for your site, give the
 2. Upload it to your tenant or site collection **App Catalog** and click
    **Deploy**. The solution uses `skipFeatureDeployment`, so it can be made
    available to all sites without activating a feature on each one.
-3. Add the **ReInherit** web part to a page on the site you want to clean
-   up. A page only site owners can reach is a good home for it.
-4. Pick what to clean up and click **Find unique permissions**.
+3. Add the **ReInherit** web part to a page on **one** site, ideally an
+   admin site only your SharePoint admins can open. That site keeps the
+   reports for every site collection.
+4. Click **Change site** to choose the site collection to clean up, pick
+   what to clean up, and click **Find unique permissions**.
 
 No app registration, API permission request or admin consent is needed.
 
@@ -227,14 +273,17 @@ src/webparts/reInherit/
     ScopePicker.tsx                 Lazy tree of sites, lists, libraries and folders
     OptionsPanel.tsx                Recursive, object types, folder depth, backup
     ReportView.tsx                  Figures, breakdown by type, filterable table, CSV
-    ReportHistory.tsx               Saved runs
+    ReportHistory.tsx               Saved runs for every site, filterable by site
+    SitePickerPanel.tsx             Change site: search, paste a link, recent sites
+    SiteAvatar.tsx                  Site initials avatar
     Logo.tsx                        Inline logo
     format.ts                       Number, date and duration formatting
     ReInherit.module.scss
   services/
     SpRest.ts                       SPHttpClient wrapper: throttling, retries, $batch, cancel
     batch.ts                        $batch request builder and response parser
-    ScopeService.ts                 Loads the picker tree
+    SiteService.ts                  Finds site collections, checks your rights there
+    ScopeService.ts                 Loads the picker tree for the chosen site
     UniquePermissionScanner.ts      Finds unique permissions (parallel ID ranges)
     InheritanceRestorer.ts          Backs up and resets inheritance, 100 per batch
     ReportStore.ts                  Saves and loads reports in Site Assets

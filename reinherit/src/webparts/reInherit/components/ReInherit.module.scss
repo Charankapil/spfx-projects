@@ -39,123 +39,468 @@ $neutral-bg: #efeeea;
   border-radius: 8px;
 }
 
-// Header
+// Header: the brand gradient from the logo, with the site switcher on the right.
+$brand-indigo: #4338ca;
+$brand-deep: #1e1b4b;
+
 .hero {
   position: relative;
   overflow: hidden;
   display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 20px 24px;
-  margin-bottom: 12px;
-  border-radius: 14px;
-  border: 1px solid $border;
-  background: linear-gradient(120deg, $theme-lighter-alt 0%, #ffffff 65%);
-  box-shadow: $card-shadow;
+  flex-wrap: wrap;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 24px 26px;
+  margin-bottom: 14px;
+  border-radius: 18px;
+  color: #ffffff;
+  background: linear-gradient(125deg, #0f766e 0%, #3730a3 62%, $brand-deep 100%);
+  box-shadow: 0 10px 30px rgba(49, 46, 129, 0.22);
 
+  // Two soft rings for depth; decorative only.
+  &::before,
   &::after {
     content: '';
     position: absolute;
-    width: 300px;
-    height: 300px;
-    right: -90px;
-    top: -180px;
     border-radius: 50%;
     pointer-events: none;
-    background: $theme-lighter;
-    opacity: 0.35;
+    border: 40px solid rgba(255, 255, 255, 0.05);
   }
+
+  &::before {
+    width: 360px;
+    height: 360px;
+    right: -120px;
+    top: -200px;
+  }
+
+  &::after {
+    width: 220px;
+    height: 220px;
+    left: 38%;
+    bottom: -170px;
+  }
+}
+
+.heroBrand {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-width: 0;
+  flex: 1 1 380px;
 }
 
 .heroLogo {
   flex-shrink: 0;
-  border-radius: 12px;
-  box-shadow: 0 2px 8px rgba(67, 56, 202, 0.25);
+  border-radius: 14px;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.18), 0 6px 16px rgba(0, 0, 0, 0.25);
 }
 
 .heroText {
-  position: relative;
-  z-index: 1;
   min-width: 0;
 }
 
 .heroEyebrow {
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: $theme-primary;
+  color: #99f6e4;
 }
 
 .heroTitle {
-  margin: 4px 0;
-  font-size: 24px;
-  font-weight: 600;
-  line-height: 1.2;
+  margin: 4px 0 6px;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #ffffff;
 }
 
 .heroMeta {
   font-size: 13px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.82);
+  max-width: 560px;
+}
+
+// "Working on" card inside the header.
+.siteCard {
+  position: relative;
+  z-index: 1;
+  flex: 0 1 380px;
+  min-width: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  backdrop-filter: blur(6px);
+
+  :global(.ms-Spinner-label) {
+    color: #ffffff;
+  }
+}
+
+.siteCardLabel {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.75);
+}
+
+.siteCardBody {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.siteCardText {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.siteCardTitle {
+  font-size: 16px;
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.siteCardUrl {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.8);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-decoration: none;
+
+  &:hover {
+    color: #ffffff;
+    text-decoration: underline;
+  }
+}
+
+.accessGood,
+.accessLimited {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 10px;
+}
+
+.accessGood {
+  background: rgba(153, 246, 228, 0.2);
+  color: #ccfbf1;
+}
+
+.accessLimited {
+  background: rgba(254, 243, 199, 0.2);
+  color: #fef3c7;
+}
+
+.siteCardError {
+  font-size: 13px;
+  color: #fecaca;
+}
+
+.siteCardButton {
+  align-self: flex-start;
+  border-radius: 8px;
+  border-color: rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.95);
+}
+
+// Site avatars: initials on a colour derived from the URL.
+.siteAvatar,
+.siteAvatarLarge,
+.siteAvatarSmall {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #ffffff;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.siteAvatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.siteAvatarLarge {
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  font-size: 16px;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+}
+
+.siteAvatarSmall {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  font-size: 10px;
+}
+
+.siteCell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.siteCellText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+// Site picker panel
+.panelIntro {
+  font-size: 13px;
   color: $ms-color-neutralSecondary;
-  max-width: 720px;
+  margin: 4px 0 12px;
+}
+
+.panelMessage {
+  margin-top: 10px;
+}
+
+.panelSpinner {
+  padding: 12px 0;
+}
+
+.siteList {
+  margin-top: 12px;
+}
+
+.siteListHeading {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: $ms-color-neutralSecondary;
+  margin: 16px 4px 6px;
+}
+
+.siteListEmpty {
+  font-size: 13px;
+  color: $ms-color-neutralSecondary;
+  padding: 8px 4px;
+}
+
+.siteOption {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 10px;
+  margin: 2px 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  color: $ms-color-neutralPrimary;
+  transition: background 0.12s ease, border-color 0.12s ease;
+
+  &:hover:not(:disabled) {
+    background: $wash;
+    border-color: $border;
+  }
+
+  &:focus-visible {
+    outline: 2px solid $theme-primary;
+    outline-offset: 1px;
+  }
+
+  &:disabled {
+    cursor: progress;
+  }
+}
+
+.siteOptionCurrent {
+  background: $theme-lighter-alt;
+}
+
+.siteOptionText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.siteOptionTitle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.siteOptionUrl {
+  font-size: 12px;
+  color: $ms-color-neutralSecondary;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.siteOptionChevron {
+  color: $ms-color-neutralTertiary;
+  font-size: 12px;
+}
+
+.pillCurrent {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  padding: 0 7px;
+  border-radius: 8px;
+  background: $good-bg;
+  color: $good-fg;
+}
+
+.panelFootnote {
+  display: flex;
+  gap: 8px;
+  margin-top: 24px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: $wash;
+  font-size: 12px;
+  line-height: 1.5;
+  color: $ms-color-neutralSecondary;
+
+  i {
+    margin-top: 2px;
+  }
+}
+
+// Tabs and stepper on one row.
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 24px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid $border;
 }
 
 .tabs {
-  margin-bottom: 14px;
+  :global(.ms-Pivot-link) {
+    font-size: 14px;
+  }
 }
 
-// Stepper
+// Stepper: dots joined by a line that fills in as the run goes.
 .steps {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px 22px;
+  align-items: center;
   list-style: none;
-  margin: 0 0 14px;
-  padding: 0;
+  margin: 0;
+  padding: 6px 0;
 }
 
 .step {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
+  gap: 7px;
+  font-size: 12px;
   color: $ms-color-neutralSecondary;
+
+  & + .step::before {
+    content: '';
+    display: inline-block;
+    width: 22px;
+    height: 2px;
+    margin-right: 7px;
+    border-radius: 1px;
+    background: #e1dfdd;
+  }
+
+  @media (max-width: 720px) {
+    & + .step::before {
+      width: 10px;
+    }
+  }
 }
 
 .stepDot {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
-  background: #ebeae6;
+  background: #edebe9;
   color: $ms-color-neutralSecondary;
   flex-shrink: 0;
 }
 
 .stepLabel {
   white-space: nowrap;
+
+  @media (max-width: 720px) {
+    display: none;
+  }
 }
 
 .pending {
-  opacity: 0.75;
+  opacity: 0.8;
+}
+
+.done {
+  color: $ms-color-neutralPrimary;
+
+  &::before {
+    background: $brand-teal !important;
+  }
 }
 
 .done .stepDot {
-  background: $theme-lighter;
-  color: $theme-darker;
+  background: $brand-teal;
+  color: #ffffff;
 }
 
 .active {
   color: $ms-color-neutralPrimary;
   font-weight: 600;
+
+  &::before {
+    background: $brand-teal !important;
+  }
 }
 
 .active .stepDot {
-  background: $theme-primary;
+  background: $brand-indigo;
   color: #ffffff;
   animation: pulse 1.6s ease-in-out infinite;
 }
@@ -175,32 +520,124 @@ $neutral-bg: #efeeea;
 .card {
   background: #ffffff;
   border: 1px solid $border;
-  border-radius: 12px;
-  padding: 16px 18px;
+  border-radius: 14px;
+  padding: 18px 20px;
   box-shadow: $card-shadow;
   min-width: 0;
 }
 
-.cardTitle {
+.cardHead {
   display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.cardNumber {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffffff;
+  background: linear-gradient(135deg, $brand-teal, $brand-indigo);
+}
+
+.cardTitle {
   font-size: 16px;
   font-weight: 600;
-  margin-bottom: 4px;
-
-  i {
-    color: $theme-primary;
-  }
+  line-height: 28px;
 }
 
 .cardHint {
   font-size: 12px;
   color: $ms-color-neutralSecondary;
-  margin-bottom: 10px;
+  line-height: 1.5;
+}
+
+// The "run" area at the foot of the options card.
+.runBox {
+  margin-top: 18px;
+  padding: 14px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, $theme-lighter-alt, #ffffff);
+  border: 1px solid $border;
+}
+
+.runBoxTitle {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.runBoxActions {
+  margin-top: 12px;
+}
+
+// Shown instead of the clean-up steps when the user can't manage the site.
+.blockedCard {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  padding: 20px 22px;
+  border-radius: 14px;
+  border: 1px solid $border;
+  background: #ffffff;
+  box-shadow: $card-shadow;
+
+  > div {
+    flex: 1 1 300px;
+  }
+}
+
+.blockedIcon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  background: #fff4ce;
+  color: $warn-fg;
+}
+
+.blockedTitle {
+  font-size: 16px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.blockedText {
+  font-size: 13px;
+  color: $ms-color-neutralSecondary;
+  line-height: 1.5;
+}
+
+// Reports history toolbar
+.historyBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.historyCount {
+  font-size: 13px;
+  color: $ms-color-neutralSecondary;
 }
 
 .hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   color: $ms-color-neutralSecondary;
   margin-top: 8px;
@@ -373,10 +810,36 @@ $neutral-bg: #efeeea;
 .progressCard {
   background: #ffffff;
   border: 1px solid $border;
-  border-radius: 12px;
-  padding: 16px 18px;
+  border-left: 4px solid $brand-indigo;
+  border-radius: 14px;
+  padding: 16px 20px;
   margin-bottom: 16px;
   box-shadow: $card-shadow;
+
+  :global(.ms-ProgressIndicator-progressBar) {
+    background: linear-gradient(90deg, $brand-teal, $brand-indigo);
+  }
+}
+
+.progressHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.progressTitle {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.progressPulse {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: $brand-teal;
+  animation: pulse 1.6s ease-in-out infinite;
+  flex-shrink: 0;
 }
 
 .pausedNote {
@@ -464,12 +927,36 @@ $neutral-bg: #efeeea;
 }
 
 .tile {
+  position: relative;
+  overflow: hidden;
   background: #ffffff;
   border: 1px solid $border;
-  border-radius: 12px;
-  padding: 14px 16px;
+  border-radius: 14px;
+  padding: 16px 18px 14px;
   box-shadow: $card-shadow;
   min-width: 0;
+
+  &::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 3px;
+    background: #e1dfdd;
+  }
+}
+
+.toneAccent::before {
+  background: #f2c94c;
+}
+
+.toneGood::before {
+  background: $brand-teal;
+}
+
+.toneBad::before {
+  background: $bad-fg;
 }
 
 .tileHead {
@@ -753,7 +1240,12 @@ $neutral-bg: #efeeea;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .active .stepDot {
+  .active .stepDot,
+  .progressPulse {
     animation: none;
+  }
+
+  .siteOption {
+    transition: none;
   }
 }

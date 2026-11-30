@@ -1,8 +1,10 @@
 import * as React from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   DefaultButton,
   DetailsList,
+  Dropdown,
+  IDropdownOption,
   DetailsListLayoutMode,
   IColumn,
   Icon,
@@ -16,6 +18,7 @@ import {
 import { IReportSummary, IRunReport } from '../models/IRunReport';
 import { ReportStore } from '../services/ReportStore';
 import { formatDate } from './format';
+import { avatarColor, initials } from './SiteAvatar';
 import { ReportView } from './ReportView';
 import styles from './ReInherit.module.scss';
 
@@ -23,13 +26,42 @@ interface IReportHistoryProps {
   store: ReportStore;
   /** Bumped by the parent after it saves a report, so the list reloads. */
   refreshToken: number;
+  /** Reports saved before v1.1 have no site; they were all for the page's own site. */
+  hostSiteUrl: string;
+  hostSiteTitle: string;
 }
 
-export const ReportHistory: React.FC<IReportHistoryProps> = ({ store, refreshToken }) => {
+function siteOf(s: IReportSummary, hostUrl: string, hostTitle: string): { url: string; title: string } {
+  return { url: s.siteUrl || hostUrl, title: s.siteTitle || (s.siteUrl ? s.siteUrl : hostTitle) };
+}
+
+export const ReportHistory: React.FC<IReportHistoryProps> = ({ store, refreshToken, hostSiteUrl, hostSiteTitle }) => {
+  const [siteFilter, setSiteFilter] = useState<string>('all');
   const [summaries, setSummaries] = useState<IReportSummary[] | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [open, setOpen] = useState<IRunReport | undefined>(undefined);
   const [opening, setOpening] = useState(false);
+
+  const siteOptions: IDropdownOption[] = useMemo(() => {
+    const seen: { [url: string]: string } = {};
+    (summaries || []).forEach((s) => {
+      const site = siteOf(s, hostSiteUrl, hostSiteTitle);
+      seen[site.url.toLowerCase()] = site.title;
+    });
+    return [{ key: 'all', text: 'All sites' }].concat(
+      Object.keys(seen)
+        .sort((a, b) => seen[a].localeCompare(seen[b]))
+        .map((url) => ({ key: url, text: seen[url] }))
+    );
+  }, [summaries, hostSiteUrl, hostSiteTitle]);
+
+  const shown = useMemo(
+    () =>
+      (summaries || []).filter(
+        (s) => siteFilter === 'all' || siteOf(s, hostSiteUrl, hostSiteTitle).url.toLowerCase() === siteFilter
+      ),
+    [summaries, siteFilter, hostSiteUrl, hostSiteTitle]
+  );
 
   useEffect(() => {
     let active = true;
@@ -77,6 +109,24 @@ export const ReportHistory: React.FC<IReportHistoryProps> = ({ store, refreshTok
   }
 
   const columns: IColumn[] = [
+    {
+      key: 'site',
+      name: 'Site',
+      minWidth: 150,
+      maxWidth: 240,
+      isResizable: true,
+      onRender: (s: IReportSummary) => {
+        const site = siteOf(s, hostSiteUrl, hostSiteTitle);
+        return (
+          <span className={styles.siteCell} title={site.url}>
+            <span className={styles.siteAvatarSmall} style={{ background: avatarColor(site.url) }} aria-hidden="true">
+              {initials(site.title)}
+            </span>
+            <span className={styles.siteCellText}>{site.title}</span>
+          </span>
+        );
+      }
+    },
     {
       key: 'when',
       name: 'Run',
@@ -154,8 +204,23 @@ export const ReportHistory: React.FC<IReportHistoryProps> = ({ store, refreshTok
         </div>
       )}
       {summaries && summaries.length > 0 && (
+        <div className={styles.historyBar}>
+          <div className={styles.historyCount}>
+            {shown.length.toLocaleString()} run{shown.length === 1 ? '' : 's'}
+            {siteFilter === 'all' ? ` across ${(siteOptions.length - 1).toLocaleString()} site${siteOptions.length === 2 ? '' : 's'}` : ''}
+          </div>
+          <Dropdown
+            className={styles.filterDropdown}
+            selectedKey={siteFilter}
+            options={siteOptions}
+            onChange={(_, o) => o && setSiteFilter(String(o.key))}
+            ariaLabel="Filter by site"
+          />
+        </div>
+      )}
+      {summaries && summaries.length > 0 && (
         <DetailsList
-          items={summaries}
+          items={shown}
           columns={columns}
           compact
           selectionMode={SelectionMode.none}

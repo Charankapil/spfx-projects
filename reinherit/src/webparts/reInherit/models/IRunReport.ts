@@ -23,7 +23,9 @@ export type RunMode = 'scan' | 'restore';
 /** One scan (and, if it got that far, its restore) - saved and reported on. */
 export interface IRunReport {
   id: string;
+  /** The site collection that was scanned (not necessarily the one hosting the page). */
   siteUrl: string;
+  siteTitle?: string;
   mode: RunMode;
   runBy: string;
   startedAt: string;
@@ -44,6 +46,9 @@ export interface IRunReport {
 export interface IReportSummary {
   id: string;
   fileName: string;
+  /** Optional: reports saved before v1.1 were always for the hosting site. */
+  siteUrl?: string;
+  siteTitle?: string;
   mode: RunMode;
   runBy: string;
   startedAt: string;

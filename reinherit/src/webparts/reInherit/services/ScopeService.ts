@@ -1,5 +1,3 @@
-import { WebPartContext } from '@microsoft/sp-webpart-base';
-
 import { IScopeNode } from '../models/IScopeNode';
 import { HttpError, quoteForUrl, SpRest } from './SpRest';
 
@@ -86,15 +84,16 @@ function isProtectedLibrary(list: IListInfo): boolean {
 }
 
 export class ScopeService {
-  constructor(private context: WebPartContext, private rest: SpRest) {}
+  /** `siteUrl`: the root web of the site collection being worked on, which need not host the page. */
+  constructor(private rest: SpRest, private siteUrl: string) {}
 
   public toAbsoluteUrl(serverRelativeUrl: string): string {
-    return `${new URL(this.context.pageContext.site.absoluteUrl).origin}${serverRelativeUrl}`;
+    return `${new URL(this.siteUrl).origin}${serverRelativeUrl}`;
   }
 
   /** The site collection's root web - the top of the picker. */
   public async getRootNode(): Promise<IScopeNode> {
-    const siteUrl = this.context.pageContext.site.absoluteUrl;
+    const siteUrl = this.siteUrl;
     const web = await this.rest.getJson<IWebInfo>(
       `${siteUrl}/_api/web?$select=Title,ServerRelativeUrl,HasUniqueRoleAssignments`
     );

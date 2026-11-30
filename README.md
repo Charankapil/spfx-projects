@@ -11,7 +11,8 @@ A collection of SharePoint Framework (SPFx) web part solutions.
   SharePoint REST/Search APIs — no Azure AD app registration or client id
   required. See its own [README](./filetype-analyser/README.md) for setup,
   architecture and deployment details.
-- [`reinherit`](./reinherit) — **ReInherit**: finds subsites, lists,
+- [`reinherit`](./reinherit) — **ReInherit**: from one page, works on any
+  site collection in the tenant. Finds subsites, lists,
   libraries, folders and files with unique permissions and restores
   permission inheritance in bulk, on the selected objects only or
   recursively down to a chosen folder depth or the last file. Built for

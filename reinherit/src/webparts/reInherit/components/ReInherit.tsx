@@ -14,9 +14,10 @@ import {
   PrimaryButton,
   ProgressIndicator,
   Stack,
+  Spinner,
+  SpinnerSize,
   Text
 } from '@fluentui/react';
-import { SPPermission } from '@microsoft/sp-page-context';
 
 import { IReInheritProps } from './IReInheritProps';
 import { Logo } from './Logo';
@@ -24,16 +25,20 @@ import { OptionsPanel } from './OptionsPanel';
 import { ReportHistory } from './ReportHistory';
 import { computeStats, KIND_ICONS, ReportView } from './ReportView';
 import { ScopePicker } from './ScopePicker';
+import { SiteAvatar } from './SiteAvatar';
+import { SitePickerPanel } from './SitePickerPanel';
 import { formatCompact } from './format';
 import styles from './ReInherit.module.scss';
 import { DEFAULT_OPTIONS, IRestoreOptions } from '../models/IRestoreOptions';
 import { IDLE_PROGRESS, IRunProgress } from '../models/IRunProgress';
 import { IRunReport, KIND_LABELS } from '../models/IRunReport';
 import { IScopeNode } from '../models/IScopeNode';
+import { ITargetSite } from '../models/ITargetSite';
 import { IUniqueObject, ObjectKind } from '../models/IUniqueObject';
 import { InheritanceRestorer } from '../services/InheritanceRestorer';
 import { ReportStore } from '../services/ReportStore';
 import { ScopeService } from '../services/ScopeService';
+import { SiteService } from '../services/SiteService';
 import { GENTLE_GAP_MS, isCancelled, newId, SpRest, STANDARD_GAP_MS } from '../services/SpRest';
 import { UniquePermissionScanner } from '../services/UniquePermissionScanner';
 
@@ -44,12 +49,16 @@ interface INotice {
   text: string;
 }
 
-const STEPS = ['Choose scope', 'Find unique permissions', 'Review', 'Restore inheritance', 'Report'];
+const STEPS = ['Choose scope', 'Scan', 'Review', 'Restore', 'Report'];
 const STEP_OF: { [stage in Stage]: number } = { setup: 0, scanning: 1, review: 2, restoring: 3, done: 4 };
 
 /** Found in the scan and not excluded; or failed / left unprocessed by an earlier restore pass. */
 function isRestorable(o: IUniqueObject): boolean {
   return o.status === 'found' || o.status === 'failed' || o.status === 'skipped';
+}
+
+function plural(n: number, noun: string, format: (n: number) => string = (x) => x.toLocaleString()): string {
+  return `${format(n)} ${noun}${n === 1 ? '' : 's'}`;
 }
 
 function errorText(err: unknown, fallback: string): string {
@@ -63,17 +72,32 @@ export const ReInherit: React.FC<IReInheritProps> = (props) => {
     restRef.current = new SpRest(context);
   }
   const rest = restRef.current;
-  const scopeService = useMemo(() => new ScopeService(context, rest), [context, rest]);
+  const hostUrl = context.pageContext.site.absoluteUrl.replace(/\/+$/, '');
+  const hostTitle = context.pageContext.web.title;
+  // Reports for every site are kept centrally, on the site hosting this page.
   const store = useMemo(() => new ReportStore(context, rest), [context, rest]);
+  const siteService = useMemo(() => new SiteService(rest, hostUrl), [rest, hostUrl]);
 
-  // Resetting inheritance needs Manage Permissions; without it every reset would 403.
-  const canManage = useMemo(() => {
-    const ctx = context.pageContext;
-    const legacy = ctx.legacyPageContext as { isSiteAdmin?: boolean } | undefined;
-    return !!(legacy && legacy.isSiteAdmin) || ctx.web.permissions.hasPermission(SPPermission.managePermissions);
-  }, [context]);
+  // The site collection being cleaned up: this page's site to start with, any other on request.
+  const [target, setTarget] = useState<ITargetSite | undefined>(undefined);
+  const [targetError, setTargetError] = useState<string | undefined>(undefined);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const scopeService = useMemo(() => (target ? new ScopeService(rest, target.url) : undefined), [rest, target]);
+  // Resetting inheritance needs Manage Permissions on the target site; without it every reset would 403.
+  const canManage = !!target && target.canManage;
 
-  const [tab, setTab] = useState<string>(canManage ? 'cleanup' : 'reports');
+  useEffect(() => {
+    let active = true;
+    siteService
+      .resolve(hostUrl)
+      .then((site) => active && setTarget(site))
+      .catch((err) => active && setTargetError(errorText(err, 'This site could not be read.')));
+    return () => {
+      active = false;
+    };
+  }, [siteService, hostUrl]);
+
+  const [tab, setTab] = useState<string>('cleanup');
   const [stage, setStage] = useState<Stage>('setup');
   const [selected, setSelected] = useState<Map<string, IScopeNode>>(new Map());
   const [options, setOptions] = useState<IRestoreOptions>(DEFAULT_OPTIONS);
@@ -162,6 +186,9 @@ export const ReInherit: React.FC<IReInheritProps> = (props) => {
   );
 
   const startScan = useCallback(() => {
+    if (!target || !scopeService) {
+      return;
+    }
     const scopes: IScopeNode[] = [];
     selected.forEach((node) => scopes.push(node));
     if (scopes.length === 0) {
@@ -181,7 +208,7 @@ export const ReInherit: React.FC<IReInheritProps> = (props) => {
       const scanner = new UniquePermissionScanner(
         rest,
         scopeService,
-        context.pageContext.site.serverRelativeUrl,
+        target.serverRelativeUrl,
         options,
         (p) => setProgress(p),
         lanes
@@ -190,7 +217,8 @@ export const ReInherit: React.FC<IReInheritProps> = (props) => {
         const result = await scanner.scan(scopes);
         const r: IRunReport = {
           id: newId(),
-          siteUrl: context.pageContext.site.absoluteUrl,
+          siteUrl: target.url,
+          siteTitle: target.title,
           mode: 'scan',
           runBy: context.pageContext.user.displayName,
           startedAt,
@@ -222,7 +250,7 @@ export const ReInherit: React.FC<IReInheritProps> = (props) => {
       }
     };
     run().catch(() => undefined);
-  }, [selected, options, rest, scopeService, context, saveReport, applySpeed]);
+  }, [selected, options, rest, scopeService, context, saveReport, applySpeed, target]);
 
   const startRestore = useCallback(() => {
     if (!report) {
@@ -321,6 +349,19 @@ export const ReInherit: React.FC<IReInheritProps> = (props) => {
     [report]
   );
 
+  const switchSite = useCallback((site: ITargetSite) => {
+    setPickerOpen(false);
+    setTargetError(undefined);
+    setTarget(site);
+    // A selection or result belongs to the site it came from.
+    setSelected(new Map());
+    setReport(undefined);
+    setStage('setup');
+    setProgress(IDLE_PROGRESS);
+    setTab('cleanup');
+    setNotice(undefined);
+  }, []);
+
   const startOver = useCallback(() => {
     setStage('setup');
     setReport(undefined);
@@ -342,7 +383,7 @@ export const ReInherit: React.FC<IReInheritProps> = (props) => {
 
   const progressLabel =
     stage === 'scanning'
-      ? `Checked ${formatCompact(progress.itemsChecked)} items in ${progress.listsChecked.toLocaleString()} lists across ${progress.websChecked.toLocaleString()} sites · ${progress.uniqueFound.toLocaleString()} with unique permissions`
+      ? `Checked ${plural(progress.itemsChecked, 'item', formatCompact)} in ${plural(progress.listsChecked, 'list')} across ${plural(progress.websChecked, 'site')} · ${progress.uniqueFound.toLocaleString()} with unique permissions`
       : `Restored ${(progress.restored || 0).toLocaleString()} of ${(progress.restoreTotal || 0).toLocaleString()}` +
         (progress.failed ? ` · ${progress.failed.toLocaleString()} failed` : '');
   const progressPercent =
@@ -359,17 +400,61 @@ export const ReInherit: React.FC<IReInheritProps> = (props) => {
 
   return (
     <div className={styles.reInherit}>
-      <div className={styles.hero}>
-        <Logo size={52} className={styles.heroLogo} />
-        <div className={styles.heroText}>
-          <div className={styles.heroEyebrow}>Permission inheritance restorer</div>
-          <h2 className={styles.heroTitle}>{props.description || 'ReInherit'}</h2>
-          <div className={styles.heroMeta}>
-            Find unique permissions and put sites, libraries, folders and files back on inherited permissions - with a
-            report of every change.
+      <header className={styles.hero}>
+        <div className={styles.heroBrand}>
+          <Logo size={56} className={styles.heroLogo} />
+          <div className={styles.heroText}>
+            <div className={styles.heroEyebrow}>Permission inheritance restorer</div>
+            <h2 className={styles.heroTitle}>{props.description || 'ReInherit'}</h2>
+            <div className={styles.heroMeta}>
+              Find unique permissions on any site collection and put sites, libraries, folders and files back on
+              inherited permissions, with a report of every change.
+            </div>
           </div>
         </div>
-      </div>
+
+        <div className={styles.siteCard} aria-live="polite">
+          <div className={styles.siteCardLabel}>Working on</div>
+          {target ? (
+            <div className={styles.siteCardBody}>
+              <SiteAvatar url={target.url} title={target.title} className={styles.siteAvatarLarge} />
+              <div className={styles.siteCardText}>
+                <div className={styles.siteCardTitle} title={target.title}>
+                  {target.title}
+                </div>
+                <a className={styles.siteCardUrl} href={target.url} target="_blank" rel="noopener noreferrer" data-interception="off">
+                  {target.url.replace(/^https?:\/\//, '')}
+                </a>
+                <span className={target.canManage ? styles.accessGood : styles.accessLimited}>
+                  <Icon iconName={target.canManage ? 'Shield' : 'Lock'} />
+                  {target.isSiteAdmin ? 'Site collection admin' : target.canManage ? 'Can manage permissions' : 'Read only for you'}
+                </span>
+              </div>
+            </div>
+          ) : targetError ? (
+            <div className={styles.siteCardError}>{targetError}</div>
+          ) : (
+            <Spinner size={SpinnerSize.small} label="Checking your access…" labelPosition="right" />
+          )}
+          <DefaultButton
+            className={styles.siteCardButton}
+            text="Change site"
+            iconProps={{ iconName: 'Switch' }}
+            disabled={busy}
+            title={busy ? 'Finish or stop the current run first' : 'Work on another site collection'}
+            onClick={() => setPickerOpen(true)}
+          />
+        </div>
+      </header>
+
+      <SitePickerPanel
+        isOpen={pickerOpen}
+        service={siteService}
+        current={target}
+        host={{ url: hostUrl, title: hostTitle }}
+        onPick={switchSite}
+        onDismiss={() => setPickerOpen(false)}
+      />
 
       {notice && (
         <MessageBar messageBarType={notice.type} onDismiss={() => setNotice(undefined)} isMultiline>
@@ -377,93 +462,64 @@ export const ReInherit: React.FC<IReInheritProps> = (props) => {
         </MessageBar>
       )}
 
-      <Pivot selectedKey={tab} onLinkClick={(item) => item && setTab(item.props.itemKey || 'cleanup')} className={styles.tabs}>
-        <PivotItem headerText="Clean up" itemKey="cleanup" itemIcon="Sync" />
-        <PivotItem headerText="Reports" itemKey="reports" itemIcon="ReportDocument" />
-      </Pivot>
-
-      {tab === 'reports' && <ReportHistory store={store} refreshToken={historyToken} />}
-
-      {tab === 'cleanup' && !canManage && (
-        <MessageBar messageBarType={MessageBarType.info} isMultiline>
-          Restoring inheritance needs the Manage Permissions permission on this site (site owners and site collection
-          administrators have it). You can still open saved reports under Reports.
-        </MessageBar>
-      )}
-
-      {tab === 'cleanup' && canManage && (
-        <>
-          <ol className={styles.steps}>
+      <div className={styles.toolbar}>
+        <Pivot selectedKey={tab} onLinkClick={(item) => item && setTab(item.props.itemKey || 'cleanup')} className={styles.tabs}>
+          <PivotItem headerText="Clean up" itemKey="cleanup" itemIcon="Sync" />
+          <PivotItem headerText="Reports" itemKey="reports" itemIcon="ReportDocument" />
+        </Pivot>
+        {tab === 'cleanup' && canManage && (
+          <ol className={styles.steps} aria-label="Progress">
             {STEPS.map((label, i) => {
               const state = i < currentStep ? 'done' : i === currentStep ? 'active' : 'pending';
               return (
-                <li key={label} className={`${styles.step} ${styles[state]}`}>
+                <li key={label} className={`${styles.step} ${styles[state]}`} aria-current={state === 'active' ? 'step' : undefined}>
                   <span className={styles.stepDot}>{state === 'done' ? <Icon iconName="CheckMark" /> : i + 1}</span>
                   <span className={styles.stepLabel}>{label}</span>
                 </li>
               );
             })}
           </ol>
+        )}
+      </div>
 
-          {(stage === 'setup' || stage === 'scanning') && (
-            <div className={styles.setupGrid}>
-              <div className={styles.card}>
-                <div className={styles.cardTitle}>
-                  <Icon iconName="Org" /> What to clean up
-                </div>
-                <div className={styles.cardHint}>
-                  Tick sites, libraries, lists or folders. Expand a library to pick individual folders.{' '}
-                  <span className={styles.pillUnique}>Unique</span> marks objects that have their own permissions now.
-                </div>
-                <ScopePicker service={scopeService} selected={selected} onToggle={toggleScope} disabled={busy} />
-              </div>
-              <div className={styles.card}>
-                <div className={styles.cardTitle}>
-                  <Icon iconName="Settings" /> Options
-                </div>
-                <OptionsPanel options={options} onChange={setOptions} disabled={busy} />
-                <div className={styles.selectionSummary}>
-                  {selectedList.length === 0 ? (
-                    <span className={styles.muted}>Nothing selected yet.</span>
-                  ) : (
-                    <div className={styles.scopeChips}>
-                      {selectedList.map((n) => (
-                        <span key={n.key} className={styles.scopeChip} title={n.serverRelativeUrl}>
-                          <Icon iconName={KIND_ICONS[(n.kind === 'web' ? 'web' : n.kind) as ObjectKind]} /> {n.title}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <Stack horizontal tokens={{ childrenGap: 8 }}>
-                  {stage === 'setup' ? (
-                    <PrimaryButton
-                      text="Find unique permissions"
-                      iconProps={{ iconName: 'Search' }}
-                      disabled={selectedList.length === 0}
-                      onClick={startScan}
-                    />
-                  ) : (
-                    <DefaultButton
-                      text={cancelRequested ? 'Cancelling…' : 'Cancel scan'}
-                      iconProps={{ iconName: 'Cancel' }}
-                      disabled={cancelRequested}
-                      onClick={cancel}
-                    />
-                  )}
-                </Stack>
-                <div className={styles.hint}>Scanning only reads. Nothing changes until you confirm the restore.</div>
-              </div>
+      {tab === 'reports' && <ReportHistory store={store} refreshToken={historyToken} hostSiteUrl={hostUrl} hostSiteTitle={hostTitle} />}
+
+      {tab === 'cleanup' && target && !canManage && (
+        <div className={styles.blockedCard}>
+          <span className={styles.blockedIcon}>
+            <Icon iconName="Lock" />
+          </span>
+          <div>
+            <div className={styles.blockedTitle}>You can&apos;t restore inheritance on {target.title}</div>
+            <div className={styles.blockedText}>
+              That needs Manage Permissions on the site (site owners have it) or site collection administrator rights.
+              Choose another site, or open saved reports under Reports.
             </div>
-          )}
+          </div>
+          <PrimaryButton text="Change site" iconProps={{ iconName: 'Switch' }} onClick={() => setPickerOpen(true)} />
+        </div>
+      )}
 
+      {tab === 'cleanup' && canManage && scopeService && target && (
+        <>
           {busy && (
             <div className={styles.progressCard}>
-              <ProgressIndicator
-                label={stage === 'scanning' ? 'Finding unique permissions…' : 'Restoring inheritance…'}
-                description={progressLabel}
-                percentComplete={progressPercent}
-              />
+              <div className={styles.progressHead}>
+                <span className={styles.progressPulse} aria-hidden="true" />
+                <span className={styles.progressTitle}>
+                  {stage === 'scanning' ? `Finding unique permissions in ${target.title}` : `Restoring inheritance in ${target.title}`}
+                </span>
+                <span className={styles.spacer} />
+                {stage === 'restoring' && (
+                  <DefaultButton
+                    text={cancelRequested ? 'Stopping after this batch…' : 'Stop'}
+                    iconProps={{ iconName: 'CircleStop' }}
+                    disabled={cancelRequested}
+                    onClick={cancel}
+                  />
+                )}
+              </div>
+              <ProgressIndicator description={progressLabel} percentComplete={progressPercent} barHeight={6} />
               {pausedUntil && pausedUntil.until > Date.now() && (
                 <div className={styles.pausedNote} role="status">
                   <Icon iconName="Clock" /> {pausedUntil.reason}. Everything is paused for{' '}
@@ -476,15 +532,70 @@ export const ReInherit: React.FC<IReInheritProps> = (props) => {
                   ? `Reading ${progress.listTitle} (${Math.round((progressPercent || 0) * 100)}% of item IDs)`
                   : progress.currentItem}
               </Text>
-              {stage === 'restoring' && (
-                <DefaultButton
-                  className={styles.progressCancel}
-                  text={cancelRequested ? 'Stopping after the current batch…' : 'Stop'}
-                  iconProps={{ iconName: 'CircleStop' }}
-                  disabled={cancelRequested}
-                  onClick={cancel}
-                />
-              )}
+            </div>
+          )}
+
+          {(stage === 'setup' || stage === 'scanning') && (
+            <div className={styles.setupGrid}>
+              <section className={styles.card}>
+                <div className={styles.cardHead}>
+                  <span className={styles.cardNumber}>1</span>
+                  <div>
+                    <div className={styles.cardTitle}>What to clean up</div>
+                    <div className={styles.cardHint}>
+                      Tick sites, libraries, lists or folders in {target.title}. Expand a library to pick folders.{' '}
+                      <span className={styles.pillUnique}>Unique</span> marks objects with their own permissions.
+                    </div>
+                  </div>
+                </div>
+                <ScopePicker key={target.url} service={scopeService} selected={selected} onToggle={toggleScope} disabled={busy} />
+              </section>
+              <section className={styles.card}>
+                <div className={styles.cardHead}>
+                  <span className={styles.cardNumber}>2</span>
+                  <div>
+                    <div className={styles.cardTitle}>How to restore</div>
+                    <div className={styles.cardHint}>Choose how far down to go and how gently to run.</div>
+                  </div>
+                </div>
+                <OptionsPanel options={options} onChange={setOptions} disabled={busy} />
+                <div className={styles.runBox}>
+                  <div className={styles.runBoxTitle}>
+                    {selectedList.length === 0
+                      ? 'Nothing selected yet'
+                      : `${selectedList.length.toLocaleString()} selected`}
+                  </div>
+                  {selectedList.length > 0 && (
+                    <div className={styles.scopeChips}>
+                      {selectedList.map((n) => (
+                        <span key={n.key} className={styles.scopeChip} title={n.serverRelativeUrl}>
+                          <Icon iconName={KIND_ICONS[(n.kind === 'web' ? 'web' : n.kind) as ObjectKind]} /> {n.title}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <Stack horizontal tokens={{ childrenGap: 8 }} className={styles.runBoxActions}>
+                    {stage === 'setup' ? (
+                      <PrimaryButton
+                        text="Find unique permissions"
+                        iconProps={{ iconName: 'Search' }}
+                        disabled={selectedList.length === 0}
+                        onClick={startScan}
+                      />
+                    ) : (
+                      <DefaultButton
+                        text={cancelRequested ? 'Cancelling…' : 'Cancel scan'}
+                        iconProps={{ iconName: 'Cancel' }}
+                        disabled={cancelRequested}
+                        onClick={cancel}
+                      />
+                    )}
+                  </Stack>
+                  <div className={styles.hint}>
+                    <Icon iconName="ReadingMode" /> Scanning only reads. Nothing changes until you confirm the restore.
+                  </div>
+                </div>
+              </section>
             </div>
           )}
 
@@ -527,7 +638,8 @@ export const ReInherit: React.FC<IReInheritProps> = (props) => {
         onDismiss={() => setConfirmOpen(false)}
         dialogContentProps={{
           type: DialogType.largeHeader,
-          title: `Restore inheritance on ${toRestore.length.toLocaleString()} object(s)?`
+          title: `Restore inheritance on ${toRestore.length.toLocaleString()} object(s)?`,
+          subText: target ? `In ${target.title} (${target.url.replace(/^https?:\/\//, '')})` : undefined
         }}
         modalProps={{ isBlocking: true }}
         minWidth={420}

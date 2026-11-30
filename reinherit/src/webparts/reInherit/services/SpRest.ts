@@ -1,4 +1,4 @@
-import { SPHttpClient, SPHttpClientResponse } from '@microsoft/sp-http';
+import { ODataVersion, SPHttpClient, SPHttpClientConfiguration, SPHttpClientResponse } from '@microsoft/sp-http';
 import { WebPartContext } from '@microsoft/sp-webpart-base';
 
 import { buildBatchBody, IBatchRequest, IBatchResponse, parseBatchResponse } from './batch';
@@ -94,6 +94,14 @@ function looksLikeHtml(text: string): boolean {
   const start = text.replace(/^\s+/, '').substring(0, 15).toLowerCase();
   return start.indexOf('<!doctype') === 0 || start.indexOf('<html') === 0;
 }
+
+/**
+ * The search REST endpoint only speaks OData 3.0 and answers SPHttpClient's
+ * default OData 4.0 header with HTTP 500 once it has rows to return.
+ */
+const ODATA_V3: SPHttpClientConfiguration = SPHttpClient.configurations.v1.overrideWith({
+  defaultODataVersion: ODataVersion.v3
+});
 
 export class SpRest {
   private cancelled = false;
@@ -249,11 +257,9 @@ export class SpRest {
     }
   }
 
-  public async getJson<T>(url: string): Promise<T> {
-    const { text } = await this.fetchText(
-      () => this.context.spHttpClient.get(url, SPHttpClient.configurations.v1),
-      url
-    );
+  public async getJson<T>(url: string, odataV3 = false): Promise<T> {
+    const config = odataV3 ? ODATA_V3 : SPHttpClient.configurations.v1;
+    const { text } = await this.fetchText(() => this.context.spHttpClient.get(url, config), url);
     return (text ? JSON.parse(text) : {}) as T;
   }
 

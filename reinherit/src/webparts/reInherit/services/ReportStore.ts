@@ -26,6 +26,8 @@ export function summarizeReport(report: IRunReport, fileName: string): IReportSu
   return {
     id: report.id,
     fileName,
+    siteUrl: report.siteUrl,
+    siteTitle: report.siteTitle,
     mode: report.mode,
     runBy: report.runBy,
     startedAt: report.startedAt,
@@ -37,8 +39,9 @@ export function summarizeReport(report: IRunReport, fileName: string): IReportSu
 }
 
 /**
- * Keeps every run's report as a JSON file in Site Assets/ReInherit on the
- * site collection's root web, plus a small index so the history list opens
+ * Keeps every run's report - whichever site collection it was for - as a JSON
+ * file in Site Assets/ReInherit on the root web of the site hosting the page,
+ * so one page is the central record of every clean-up. Also keeps a small index so the history list opens
  * without downloading every report. The reports name objects that had unique
  * permissions (and who had access, when backup is on), so they live in a
  * folder that inherits Site Assets' permissions - by default the site's
