@@ -194,7 +194,7 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
    * failed in the current result; then saves the result for owners.
    */
   const runScan = useCallback(
-    (kind: 'standard' | 'deep' | 'retry' | 'resume' | 'map' | 'selected' | 'estimate') => {
+    (kind: 'standard' | 'deep' | 'retry' | 'resume' | 'map' | 'selected' | 'estimate' | 'folders') => {
       const retry = kind === 'retry';
       const map = kind === 'map';
       const service = serviceRef.current as StorageScanService;
@@ -243,6 +243,8 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
               ? await service.scanSelected(previous, toKeys(chosen), options, onProgress, checkpoint)
               : kind === 'estimate' && previous
               ? await service.estimateSelected(previous, toKeys(chosen), options, onProgress)
+              : kind === 'folders' && previous
+              ? await service.listAllFolders(previous, options, onProgress)
               : retry && previous
               ? await service.retryFailed(previous, options, onProgress)
               : await service.scan(options, onProgress, checkpoint);
@@ -276,7 +278,7 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
         setResult(scanned);
         setSavedBy(undefined);
         // Retrying, refreshing the map and estimating leave an unfinished scan alone; every other run replaces it.
-        const keepPartial = retry || map || kind === 'estimate';
+        const keepPartial = retry || map || kind === 'estimate' || kind === 'folders';
         if (!keepPartial) {
           setPartial(undefined);
         }
@@ -297,6 +299,8 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
           ? format(strings.ScanSelectedSaved, { done: cover.scanned, total: cover.total })
           : kind === 'estimate'
           ? estimateNotice(scanned, chosen)
+          : kind === 'folders'
+          ? format(strings.FoldersListed, { count: scanned.libraries.reduce((n, l) => n + (l.folders ? l.folders.length : 0), 0).toLocaleString() })
           : undefined;
 
         if (!savesForEveryone) {
@@ -339,6 +343,7 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
   const refreshMap = useCallback(() => runScan('map'), [runScan]);
   const scanSelected = useCallback(() => runScan('selected'), [runScan]);
   const estimateSelected = useCallback(() => runScan('estimate'), [runScan]);
+  const listAllFolders = useCallback(() => runScan('folders'), [runScan]);
   const openMap = useCallback(() => (resultRef.current ? setShowMap(true) : runScan('map')), [runScan]);
   const discardPartial = useCallback(() => {
     setPartial(undefined);
@@ -579,12 +584,17 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
 
       {!isScanning && result && view && view.libraries.length > 0 && (
         <ErrorBoundary resetKey={view}>
-          <Dashboard result={view} thresholdMonths={threshold} foldersFrom={result} />
+          <Dashboard
+            result={view}
+            thresholdMonths={threshold}
+            foldersFrom={result}
+            onListAllFolders={canScan ? listAllFolders : undefined}
+          />
         </ErrorBoundary>
       )}
       {!isScanning && result && view && view.libraries.length === 0 && result.libraries.some((l) => l.folders && l.folders.length) && (
         <ErrorBoundary resetKey={result}>
-          <FolderBreakdown result={result} thresholdMonths={threshold} />
+          <FolderBreakdown result={result} thresholdMonths={threshold} onListAll={canScan ? listAllFolders : undefined} />
         </ErrorBoundary>
       )}
 

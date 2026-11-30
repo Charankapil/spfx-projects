@@ -15,6 +15,8 @@ import { formatCompact } from './format';
 interface IFolderBreakdownProps {
   result: IScanResult;
   thresholdMonths: number;
+  /** Lists the folders not listed yet; absent for people who may not scan. */
+  onListAll?: () => void;
 }
 
 const COLLAPSED_ROWS = 12;
@@ -25,7 +27,7 @@ const PAGE_ROWS = 100;
  * metrics: exact sizes, version history and the date of the last change in
  * each, so whole inactive folders stand out without reading their files.
  */
-export const FolderBreakdown: React.FC<IFolderBreakdownProps> = ({ result, thresholdMonths }) => {
+export const FolderBreakdown: React.FC<IFolderBreakdownProps> = ({ result, thresholdMonths, onListAll }) => {
   const [shown, setShown] = useState(COLLAPSED_ROWS);
   const [filter, setFilter] = useState('');
   const [order, setOrder] = useState<'size' | 'tree'>('size');
@@ -40,6 +42,7 @@ export const FolderBreakdown: React.FC<IFolderBreakdownProps> = ({ result, thres
     [result]
   );
 
+  const partialLibraries = useMemo(() => result.libraries.filter((l) => l.foldersPartial).length, [result]);
   const manyLibraries = useMemo(() => new Set(rows.map((r) => r.libraryKey)).size > 1, [rows]);
   const listed = useMemo(() => {
     const needle = filter.trim().toLowerCase();
@@ -166,6 +169,15 @@ export const FolderBreakdown: React.FC<IFolderBreakdownProps> = ({ result, thres
           className={styles.showAll}
           text={format(strings.FoldersShowMore, { count: Math.min(PAGE_ROWS, listed.length - shown) })}
           onClick={() => setShown(shown + PAGE_ROWS)}
+        />
+      )}
+      {onListAll && partialLibraries > 0 && (
+        <DefaultButton
+          className={styles.showAll}
+          text={strings.FoldersListAll}
+          title={format(strings.FoldersListAllHint, { count: partialLibraries })}
+          iconProps={{ iconName: 'FolderList' }}
+          onClick={onListAll}
         />
       )}
       {shown > COLLAPSED_ROWS && (

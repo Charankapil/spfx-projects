@@ -9,7 +9,7 @@ for (let e = 3; e <= 11; e += 0.5) {
   SIZE_BOUNDARIES.push(Math.round(Math.pow(10, e)));
 }
 /** Types whose average size is asked for separately; the rest use their age band's average. */
-const TYPES_SIZED = 10;
+const TYPES_SIZED = 5;
 const MAX_TYPES = 300;
 const LARGEST_KEPT = 200;
 

@@ -66,6 +66,8 @@ export interface IWalkOptions {
   maxRequests: number;
   /** Every folder (all-folders mode), or only the ones holding a real share of the storage (biggest-folders mode). */
   all: boolean;
+  /** Called as folders are found, with the number found so far. */
+  onProgress?: (found: number) => void;
 }
 
 /**
@@ -81,7 +83,7 @@ export async function walkFolders(
   get: GetJson,
   library: ILibraryResult,
   options: IWalkOptions
-): Promise<{ folders: IFolderStat[]; note?: string }> {
+): Promise<{ folders: IFolderStat[]; note?: string; complete: boolean }> {
   const root = libraryRoot(library);
   const base = `${library.webUrl}/_api/web`;
   const libraryTotal = library.metrics ? library.metrics.totalSize : 0;
@@ -173,7 +175,7 @@ export async function walkFolders(
       rethrowIfStopped(err);
       const reason = err instanceof Error ? err.message : String(err);
       if (!next.stat) {
-        return { folders: [], note: `Folders could not be listed (${reason})` };
+        return { folders: [], note: `Folders could not be listed (${reason})`, complete: true };
       }
       next.stat.childrenUnavailable = true;
       continue;
@@ -196,6 +198,9 @@ export async function walkFolders(
         queue.push({ path: url, depth: stat.depth, stat });
       }
     }
+    if (options.onProgress) {
+      options.onProgress(found.length);
+    }
   }
 
   found.sort((a, b) => b.totalSize - a.totalSize);
@@ -206,8 +211,8 @@ export async function walkFolders(
     note = `Showing the ${keep} biggest of ${found.length} folders`;
   } else if (budgetSpent) {
     note = options.all
-      ? `Folder listing stopped after ${maxRequests} requests to SharePoint: the biggest folders are complete, some smaller ones further down are missing`
+      ? 'The biggest folders are listed; folders further down in smaller ones are not yet'
       : 'Smaller folders were not opened, to keep the number of requests to SharePoint low';
   }
-  return { folders: found.slice(0, keep), note };
+  return { folders: found.slice(0, keep), note, complete: !budgetSpent && found.length <= keep };
 }

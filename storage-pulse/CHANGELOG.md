@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.6.2
+
+### Fixed
+- **A standard scan could run for a long time without showing anything.**
+  It listed every folder of each large library before its search estimate,
+  which on deep folder trees meant thousands of requests at the gentle
+  pace. Now each library gets its estimate first and then at most 25 folder
+  listings (biggest folders first, any depth), so a standard scan finishes
+  in minutes.
+- Progress is saved while a standard scan estimates libraries, and a
+  resumed scan does not ask search again for libraries already estimated.
+- The progress panel says what is happening in each library ("asking
+  SharePoint search", "listing the biggest folders").
+
+### Added
+- **List every folder** on the Folders card lists all the folders a scan
+  left out (up to 3,000 listings per library), with its own progress.
+
+
 ## 2.6.1
 
 ### Added

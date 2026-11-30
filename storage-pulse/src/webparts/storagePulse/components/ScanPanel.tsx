@@ -50,12 +50,13 @@ export const ScanPanel: React.FC<IScanPanelProps> = ({ progress, isSaving }) => 
     step = 3;
   } else if (progress.phase === 'completed') {
     step = 2;
-  } else if (progress.phase === 'reading-files' || progress.phase === 'estimating') {
+  } else if (progress.phase === 'reading-files' || progress.phase === 'estimating' || progress.phase === 'listing-folders') {
     step = 1;
   }
 
   const reading = progress.phase === 'reading-files';
-  const estimating = progress.phase === 'estimating';
+  const listing = progress.phase === 'listing-folders';
+  const estimating = progress.phase === 'estimating' || listing;
   const fraction =
     reading && progress.itemsExpected > 0
       ? Math.min(1, progress.itemsRead / progress.itemsExpected)
@@ -101,8 +102,8 @@ export const ScanPanel: React.FC<IScanPanelProps> = ({ progress, isSaving }) => 
           label: strings.StatLibraries,
           value: format(strings.LibrariesValue, { done: progress.librariesDone, total: progress.librariesFound })
         },
-        { label: strings.StatFilesFound, value: formatCompact(progress.filesRead) },
-        { label: strings.StatData, value: formatBytes(progress.bytesRead) },
+        { label: listing ? strings.StatFoldersFound : strings.StatFilesFound, value: formatCompact(progress.filesRead) },
+        ...(listing ? [] : [{ label: strings.StatData, value: formatBytes(progress.bytesRead) }]),
         { label: strings.StatElapsed, value: formatDuration(now - startedAt.current) }
       ]
     : reading
@@ -184,7 +185,7 @@ export const ScanPanel: React.FC<IScanPanelProps> = ({ progress, isSaving }) => 
         <div className={styles.currentItem} title={readable(progress.currentItem)}>
           {readable(progress.currentItem)}
         </div>
-        <div className={styles.scanHint}>{estimating ? strings.EstimateHint : strings.ScanHint}</div>
+        <div className={styles.scanHint}>{listing ? strings.FoldersHint : estimating ? strings.EstimateHint : strings.ScanHint}</div>
         <div className={styles.srOnly} aria-live="polite">
           {announcement}
         </div>

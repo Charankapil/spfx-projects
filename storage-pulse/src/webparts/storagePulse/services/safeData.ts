@@ -264,6 +264,9 @@ function library(raw: ILibraryResult, origin: string): ILibraryResult | undefine
     if (isDate(raw.foldersAt)) {
       lib.foldersAt = raw.foldersAt;
     }
+    if (raw.foldersPartial === true) {
+      lib.foldersPartial = true;
+    }
   }
   const e = estimate(raw.estimate);
   if (e) {

@@ -21,9 +21,11 @@ export interface IDashboardProps {
   thresholdMonths: number;
   /** Where the folder breakdowns come from: the whole result, including libraries not shown yet (default `result`). */
   foldersFrom?: IScanResult;
+  /** Lists every folder of libraries whose folder list is not complete; absent for people who may not scan. */
+  onListAllFolders?: () => void;
 }
 
-export const Dashboard: React.FC<IDashboardProps> = ({ result, thresholdMonths, foldersFrom }) => {
+export const Dashboard: React.FC<IDashboardProps> = ({ result, thresholdMonths, foldersFrom, onListAllFolders }) => {
   const histogram = useMemo(() => totalHistogram(result.libraries), [result]);
   const split = useMemo(() => splitByThreshold(histogram, thresholdMonths), [histogram, thresholdMonths]);
   const quick = useMemo(() => {
@@ -70,7 +72,7 @@ export const Dashboard: React.FC<IDashboardProps> = ({ result, thresholdMonths, 
       <AgeChart histogram={histogram} thresholdMonths={thresholdMonths} />
       <FileTypes result={result} thresholdMonths={thresholdMonths} />
       <LocationTable result={result} thresholdMonths={thresholdMonths} />
-      <FolderBreakdown result={foldersFrom || result} thresholdMonths={thresholdMonths} />
+      <FolderBreakdown result={foldersFrom || result} thresholdMonths={thresholdMonths} onListAll={onListAllFolders} />
       <LargestFiles result={result} thresholdMonths={thresholdMonths} />
       {result.paging && (
         <p className={styles.footnote}>{format(strings.PagingNote, { count: result.paging.libraries })}</p>

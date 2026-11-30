@@ -272,23 +272,60 @@ test('reading an estimated library file by file replaces the estimate', async ()
   assert.equal(shown.files, after.files);
 });
 
-test('all-folders mode lists every folder, without a request for folders that have none below them', async () => {
-  const count = (log: string[]) => log.filter((l) => l.indexOf('/Folders?') >= 0 && l.indexOf('Scanned Records') + l.indexOf(BIG_ID) > -2).length;
+test('folders with nothing below them cost no request; "List every folder" finishes what a scan left', async () => {
+  const listingsOf = (log: string[]) => log.filter((l) => l.indexOf('/Folders?') >= 0 && l.indexOf('Scanned Records') >= 0).length +
+    log.filter((l) => l.indexOf(`${BIG_ID}')/RootFolder/Folders?`) >= 0).length;
   for (const childExpand of [true, false]) {
     const sp = createMockSharePoint({ bigItems: 60000, noChildExpand: !childExpand });
     const service = new StorageScanService(sp.context as never);
     const map = await service.mapSite(BASE, undefined, () => undefined);
-    const big = map.libraries.find((l) => l.id === BIG_ID)!;
+    const key = libraryKey(map.libraries.find((l) => l.id === BIG_ID)!);
     const before = sp.log.length;
-    const estimated = await service.estimateSelected(map, [libraryKey(big)], BASE, () => undefined);
-    const folders = estimated.libraries.find((l) => l.id === BIG_ID)!.folders!;
-    // 8 year folders and the 32 box folders that hold files: all of them, at every depth.
-    assert.equal(folders.filter((f) => f.depth === 1).length, 8);
-    assert.equal(folders.filter((f) => f.depth === 2).length, 32);
-    const listings = count(sp.log.slice(before));
-    // Root and the 8 years; boxes have no subfolders, so they are only listed when the tenant cannot say so.
-    assert.equal(listings, childExpand ? 9 : 9 + 32 + 1, `${listings} folder listings`);
+    const estimated = await service.estimateSelected(map, [key], BASE, () => undefined);
+    const big = estimated.libraries.find((l) => l.id === BIG_ID)!;
+    const listings = listingsOf(sp.log.slice(before));
+    // An estimate spends at most a small, fixed number of folder listings.
+    assert.ok(listings <= 26, `${listings} folder listings in an estimate`);
+    if (childExpand) {
+      // Root and the 8 years; the boxes have no subfolders, so they cost nothing: every folder, in 9 listings.
+      assert.equal(listings, 9);
+      assert.equal(big.folders!.length, 40);
+      assert.equal(big.foldersPartial, undefined);
+    } else {
+      // Without subfolder names every box has to be listed: more than the budget, so the list is marked partial.
+      assert.equal(big.foldersPartial, true);
+      const all = await service.listAllFolders(estimated, BASE, () => undefined);
+      const done = all.libraries.find((l) => l.id === BIG_ID)!;
+      assert.equal(done.folders!.filter((f) => f.depth === 1).length, 8);
+      assert.equal(done.folders!.filter((f) => f.depth === 2).length, 32);
+      assert.equal(done.foldersPartial, undefined);
+      // Libraries already complete are left alone.
+      const again = sp.log.length;
+      await service.listAllFolders(all, BASE, () => undefined);
+      assert.equal(listingsOf(sp.log.slice(again)), 0);
+    }
   }
+});
+
+test('a standard scan that stops part-way resumes without asking search again for libraries it already estimated', async () => {
+  const sp = createMockSharePoint({ bigItems: 60000 });
+  const checkpoints: IScanResult[] = [];
+  await new StorageScanService(sp.context as never).standardScan({ ...BASE, checkpointEveryMs: 0 }, () => undefined, (c) => {
+    checkpoints.push(c);
+  });
+  const midway = checkpoints.filter((c) => c.partial && c.libraries.some((l) => l.estimate) && c.libraries.some((l) => l.unscanned && !l.estimate))[0];
+  assert.ok(midway, 'no checkpoint was saved while estimating');
+  assert.equal(midway.scanKind, 'standard');
+  const restored = sanitizeResult(JSON.parse(JSON.stringify(midway)), ORIGIN)!;
+  const done = restored.libraries.filter((l) => l.estimate).map((l) => l.id);
+  const before = sp.log.length;
+  const finished = await new StorageScanService(sp.context as never).continueStandard(restored, BASE, () => undefined);
+  const searched = sp.log.slice(before).filter((l: string) => l.indexOf('/_api/search/query') >= 0);
+  for (const id of done) {
+    assert.ok(!searched.some((l: string) => l.indexOf(id) >= 0), `library ${id} was estimated twice`);
+  }
+  assert.equal(finished.partial, undefined);
+  assert.ok(finished.libraries.every((l) => !l.unscanned || (l.estimate && !l.estimate.error)));
 });
 
 test('the standard scan reads small libraries exactly, estimates large ones, and lists every folder', async () => {

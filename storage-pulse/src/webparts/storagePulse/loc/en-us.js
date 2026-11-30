@@ -138,7 +138,7 @@ define([], function () {
     EstimateIndexGap: 'In at least one of them search found only {percent} of the files SharePoint counts: the rest are not in the search index.',
     FromEstimate: 'estimated from search',
     FoldersTitle: 'Folders',
-    FoldersSubtitle: 'From SharePoint’s own storage figures: exact sizes, version history and the last change anywhere in each folder. A standard scan or instant estimate lists every folder; a deep scan, the biggest ones.',
+    FoldersSubtitle: 'From SharePoint’s own storage figures: exact sizes, version history and the last change anywhere in each folder. Scans list the biggest folders; “List every folder” lists the rest.',
     FoldersInactive: '{count} folders have had no change at all for {period} or more. They hold {files} files: {size} of current files, {total} with version history. Exact: SharePoint records the newest change in each folder.',
     ColFolder: 'Folder',
     FolderNotOpened: 'SharePoint would not list the folders inside this one, usually because it holds too many items to list at once. The figures for the folder itself are exact.',
@@ -199,6 +199,11 @@ define([], function () {
     OtherSites: 'Other site collections',
     OtherSitesHint: 'Scan any other site collection you can open, from this page, and see them all side by side. Results are saved on this site.',
     BackToSite: 'Back to this site',
+    FoldersListAll: 'List every folder',
+    FoldersListAllHint: '{count} libraries have more folders than a standard scan lists. This lists all of them from SharePoint’s storage figures; no files are read. Deep folder trees can take a while.',
+    FoldersListed: 'Folders listed: {count} in total.',
+    FoldersHint: 'Listing folders from SharePoint’s storage figures, biggest first: no files are read. Folders with no subfolders cost no request.',
+    StatFoldersFound: 'Folders found',
     ScanSelectedSaved: 'Scan saved: {done} of {total} libraries are now covered.',
 
     // Empty state

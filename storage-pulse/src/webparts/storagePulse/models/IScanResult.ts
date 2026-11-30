@@ -160,6 +160,8 @@ export interface ILibraryResult {
   foldersNote?: string;
   /** When the folder figures were taken (ISO). */
   foldersAt?: string;
+  /** Not every folder was listed (request budget): "List every folder" lists the rest. */
+  foldersPartial?: boolean;
   /** Instant figures from SharePoint search (v2.4), shown until the library has been read file by file. */
   estimate?: ISearchEstimate;
   /** Display only, never saved: the dashboard is showing `estimate` for this library. */
@@ -226,7 +228,7 @@ export interface IScanResult {
 }
 
 export interface IScanProgress {
-  phase: 'idle' | 'starting' | 'discovering' | 'reading-files' | 'estimating' | 'completed';
+  phase: 'idle' | 'starting' | 'discovering' | 'reading-files' | 'estimating' | 'listing-folders' | 'completed';
   currentItem: string;
   websFound: number;
   librariesFound: number;

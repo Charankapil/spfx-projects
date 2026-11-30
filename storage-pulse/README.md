@@ -161,10 +161,12 @@ request.
   - Larger libraries get an **instant estimate** from SharePoint search
     (see *Instant estimates* below). They are marked *estimated from
     search* on the dashboard.
-  - **Every folder** of every library is listed with SharePoint's storage
-    figures. Each listing also says which folders have subfolders, so
-    folders with nothing below them cost no request. The cap is 3,000
-    listings per library, biggest folders first.
+  - The **folders** of every library are listed with SharePoint's storage
+    figures: up to 25 listings per library, biggest folders first, at any
+    depth. Each listing also says which folders have subfolders, so
+    folders with nothing below them cost no request. Often that is every
+    folder. Where it isn't, **List every folder** on the Folders card
+    lists the rest (up to 3,000 listings per library).
 - **Deep scan** reads every file in every library: exact sizes, age, file
   type and largest files for everything. Large libraries keep a breakdown
   of their biggest folders. A library of a million files can take hours.

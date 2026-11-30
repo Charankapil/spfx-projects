@@ -196,6 +196,20 @@ test('standard scan: small libraries read exactly, large ones estimated from sea
   await page.close();
 });
 
+test('"List every folder" lists the folders a standard scan left out', async () => {
+  const { page, errors } = await open({ mock: { bigItems: 60000, noChildExpand: true } });
+  await page.getByRole('button', { name: 'Start scan' }).first().click();
+  await page.getByText('Where the inactive storage is').waitFor({ timeout: 120000 });
+  await page.getByRole('button', { name: 'List every folder' }).click();
+  await page.getByText(/Folders listed: /).waitFor({ timeout: 120000 });
+  assert.equal(await page.getByRole('button', { name: 'List every folder' }).count(), 0);
+  await page.getByRole('tab', { name: 'As a tree' }).click();
+  await page.getByPlaceholder('Filter folders').fill('Box 33');
+  await page.getByText('Year 2017/Box 33').waitFor();
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
 test('a tampered results file cannot inject script links', async () => {
   const { page: seed } = await open({ mock: {} });
   await scanToEnd(seed);

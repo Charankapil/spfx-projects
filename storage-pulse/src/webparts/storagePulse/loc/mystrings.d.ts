@@ -293,6 +293,11 @@ declare interface IStoragePulseWebPartStrings {
   OtherSites: string;
   OtherSitesHint: string;
   BackToSite: string;
+  FoldersListAll: string;
+  FoldersListAllHint: string;
+  FoldersListed: string;
+  FoldersHint: string;
+  StatFoldersFound: string;
   ScanSelectedSaved: string;
   ErrorBoundaryTitle: string;
   ErrorBoundaryText: string;

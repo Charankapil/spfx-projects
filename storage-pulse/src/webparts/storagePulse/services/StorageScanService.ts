@@ -169,8 +169,16 @@ export const FOLDER_WALK_MIN_ITEMS = 5000;
 function folderBudget(itemCount: number): number {
   return itemCount >= 100000 ? 60 : 15;
 }
-/** All-folders mode: at most this many requests per library (folders with no subfolders cost none). */
+/** "List every folder": at most this many listings per library (folders with no subfolders cost none). */
 const ALL_FOLDERS_BUDGET = 3000;
+/**
+ * Standard scans and instant estimates: folder listings per library, biggest
+ * folders first, at any depth. Kept small so results come in minutes; "List
+ * every folder" lists the rest.
+ */
+const STANDARD_FOLDERS_BUDGET = 25;
+
+type FolderMode = 'biggest' | 'standard' | 'every';
 /** The standard scan reads libraries up to this size file by file (one request: exact and as cheap as an estimate). */
 export const EXACT_READ_MAX_ITEMS = 5000;
 
@@ -644,16 +652,23 @@ export class StorageScanService {
     return map;
   }
 
-  /** SharePoint's figures for the biggest folders of a large library (no files are read). */
-  private async addFolders(library: ILibraryResult, all: boolean): Promise<void> {
-    const { folders, note } = await walkFolders(
+  /** SharePoint's figures for a library's folders (no files are read). */
+  private async addFolders(library: ILibraryResult, mode: FolderMode, onFound?: (found: number) => void): Promise<void> {
+    const { folders, note, complete } = await walkFolders(
       <T>(url: string) => this.getJson<T>(url),
       library,
-      all ? { maxRequests: ALL_FOLDERS_BUDGET, all: true } : { maxRequests: folderBudget(library.itemCount), all: false }
+      mode === 'biggest'
+        ? { maxRequests: folderBudget(library.itemCount), all: false, onProgress: onFound }
+        : { maxRequests: mode === 'every' ? ALL_FOLDERS_BUDGET : STANDARD_FOLDERS_BUDGET, all: true, onProgress: onFound }
     );
     library.folders = folders;
     library.foldersNote = note;
     library.foldersAt = new Date().toISOString();
+    if (complete) {
+      delete library.foldersPartial;
+    } else {
+      library.foldersPartial = true;
+    }
   }
 
   /** Turns ID windows that were skipped into ranges to read again; the rest of the library stays as read. */
@@ -965,7 +980,7 @@ export class StorageScanService {
         library.metrics = (await this.getStorageMetrics(library.webUrl, library.id)) || library.metrics;
         const allFolders = options.folderDetail === 'all';
         if (!library.folders && (allFolders ? library.itemCount > 0 : library.itemCount >= FOLDER_WALK_MIN_ITEMS)) {
-          await this.addFolders(library, allFolders);
+          await this.addFolders(library, allFolders ? 'standard' : 'biggest');
         }
         if (!library.readState && this.measureAsWhole(library, library.metrics, scanStart, options.quickAfterMonths)) {
           progress.itemsRead += library.itemCount;
@@ -1476,11 +1491,15 @@ export class StorageScanService {
     previous: IScanResult,
     keys: string[],
     options: IScanOptions,
-    onProgress: (p: IScanProgress) => void
+    onProgress: (p: IScanProgress) => void,
+    onCheckpoint?: (snapshot: IScanResult) => Promise<void> | void
   ): Promise<IScanResult> {
     this.begin(options);
     const emit = this.makeEmitter(onProgress);
     const chosen = new Set(keys);
+    const checkpointEvery = options.checkpointEveryMs !== undefined ? options.checkpointEveryMs : DEFAULT_CHECKPOINT_MS;
+    let lastSaved = Date.now();
+    let saving = false;
     const copy = JSON.parse(JSON.stringify(previous)) as IScanResult;
     const libraries = copy.libraries.filter((l) => chosen.has(`${l.webUrl}|${l.id}`));
     const progress = this.newProgress(copy.rootUrl);
@@ -1507,21 +1526,38 @@ export class StorageScanService {
       while (next < libraries.length) {
         const lib = libraries[next++];
         this.throwIfCancelled();
-        progress.currentItem = lib.url;
+        progress.currentItem = format2(lib.title, 'asking SharePoint search');
         emit(progress);
         lib.metrics = (await this.getStorageMetrics(lib.webUrl, lib.id)) || lib.metrics;
-        const biggestOnly = options.folderDetail === 'biggest';
-        if (biggestOnly ? lib.itemCount >= FOLDER_WALK_MIN_ITEMS : lib.itemCount > 0) {
-          await this.addFolders(lib, !biggestOnly);
-        }
+        // The estimate first, so the figures people wait for are not held up by folders.
         lib.estimate = await estimateFromSearch(get, lib, new Date());
         if (lib.estimate.error) {
           console.warn(`[Storage Pulse] No search estimate for "${lib.title}": ${lib.estimate.error}`);
+        }
+        const biggestOnly = options.folderDetail === 'biggest';
+        if (biggestOnly ? lib.itemCount >= FOLDER_WALK_MIN_ITEMS : lib.itemCount > 0) {
+          progress.currentItem = format2(lib.title, 'listing the biggest folders');
+          emit(progress);
+          await this.addFolders(lib, biggestOnly ? 'biggest' : 'standard');
         }
         progress.librariesDone++;
         progress.filesRead += lib.estimate.files;
         progress.bytesRead += lib.estimate.bytes;
         emit(progress);
+        // Saved as it goes, so a long estimate that stops does not have to start again.
+        if (onCheckpoint && !saving && Date.now() - lastSaved >= checkpointEvery && progress.librariesDone < libraries.length) {
+          lastSaved = Date.now();
+          saving = true;
+          const snapshot = JSON.parse(JSON.stringify(copy)) as IScanResult;
+          const total = snapshot.libraries.length;
+          snapshot.partial = { librariesDone: snapshot.libraries.filter((l) => !l.unscanned || l.estimate).length, librariesTotal: total };
+          snapshot.scanCompletedAt = new Date().toISOString();
+          Promise.resolve()
+            .then(() => onCheckpoint(snapshot))
+            .catch(() => undefined)
+            .then(() => (saving = false))
+            .catch(() => undefined);
+        }
       }
     };
     const pool: Promise<void>[] = [];
@@ -1532,6 +1568,54 @@ export class StorageScanService {
     progress.phase = 'completed';
     emit(progress);
     return { ...copy, scannedBy: this.context.pageContext.user.displayName };
+  }
+
+  /**
+   * Lists every folder of the chosen libraries (or, without keys, of every
+   * library whose folder list is not complete), within a generous request
+   * budget per library. Folders with no subfolders cost no request.
+   */
+  public async listAllFolders(
+    previous: IScanResult,
+    options: IScanOptions,
+    onProgress: (p: IScanProgress) => void,
+    keys?: string[]
+  ): Promise<IScanResult> {
+    this.begin(options);
+    const emit = this.makeEmitter(onProgress);
+    const copy = JSON.parse(JSON.stringify(previous)) as IScanResult;
+    const chosen = keys ? new Set(keys) : undefined;
+    const libraries = copy.libraries.filter((l) =>
+      chosen ? chosen.has(libraryKey(l)) : l.foldersPartial || (!l.folders && l.itemCount > 0)
+    );
+    const progress = this.newProgress(copy.rootUrl);
+    progress.phase = 'listing-folders';
+    progress.librariesFound = libraries.length;
+    this.governor.onChange = () => emit(progress);
+    emit(progress);
+    let next = 0;
+    let foundBefore = 0;
+    const worker = async (): Promise<void> => {
+      while (next < libraries.length) {
+        const lib = libraries[next++];
+        this.throwIfCancelled();
+        const base = foundBefore;
+        await this.addFolders(lib, 'every', (found) => {
+          progress.filesRead = base + found;
+          progress.currentItem = format2(lib.title, `${found.toLocaleString()} folders so far`);
+          emit(progress);
+        });
+        foundBefore += (lib.folders || []).length;
+        progress.filesRead = foundBefore;
+        progress.librariesDone++;
+        emit(progress);
+      }
+    };
+    // One library at a time: its folders are listed biggest first, and the order is what people watch.
+    await worker();
+    progress.phase = 'completed';
+    emit(progress);
+    return copy;
   }
 
   /**
@@ -1574,9 +1658,10 @@ export class StorageScanService {
     if (result.libraries.some((l) => l.pending)) {
       result = await this.resume(result, standard, onProgress, onCheckpoint);
     }
-    const rest = result.libraries.filter((l) => l.unscanned).map(libraryKey);
+    // Libraries estimated before a pause are not asked again.
+    const rest = result.libraries.filter((l) => l.unscanned && !l.estimate).map(libraryKey);
     if (rest.length > 0) {
-      result = await this.estimateSelected(result, rest, standard, onProgress);
+      result = await this.estimateSelected(result, rest, standard, onProgress, onCheckpoint);
     }
     return { ...result, scanKind: 'standard', partial: undefined, scanCompletedAt: new Date().toISOString() };
   }
@@ -1693,6 +1778,11 @@ export class StorageScanService {
       paging: this.pagingSummary(previous.paging)
     };
   }
+}
+
+/** "Library: what is happening", for the progress panel. */
+function format2(title: string, doing: string): string {
+  return `${title}: ${doing}`;
 }
 
 /** A library's server-relative path with a trailing slash, to match the files inside it. */
