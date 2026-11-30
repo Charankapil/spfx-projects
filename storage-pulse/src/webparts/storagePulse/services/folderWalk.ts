@@ -1,11 +1,13 @@
 import { IFolderStat, ILibraryResult } from '../models/IScanResult';
 import { HttpError, ScanCancelledError, ScanPausedError } from './errors';
 
-/** Folders deeper than this are not listed. */
+/** Biggest-folders mode: folders deeper than this are not listed, and at most this many are kept. */
 export const MAX_FOLDER_DEPTH = 4;
-/** Folders kept per library, biggest first. */
 export const MAX_FOLDERS_KEPT = 300;
-/** A folder is only opened when it holds at least this share of the library's storage. */
+/** All-folders mode (instant estimates and the standard scan). */
+export const ALL_FOLDERS_DEPTH = 30;
+export const ALL_FOLDERS_KEPT = 5000;
+/** Biggest-folders mode: a folder is only opened when it holds at least this share of the library's storage. */
 const MIN_SHARE_TO_OPEN = 0.02;
 
 interface IFolderRow {
@@ -13,6 +15,8 @@ interface IFolderRow {
   ServerRelativeUrl?: string;
   ItemCount?: number | string;
   StorageMetrics?: IMetricsRow;
+  /** Its own subfolders, when asked for: an empty list means there is nothing below it to open. */
+  Folders?: { Name?: string }[] | { results?: { Name?: string }[] };
 }
 
 interface IMetricsRow {
@@ -48,22 +52,46 @@ function rethrowIfStopped(err: unknown): void {
   }
 }
 
+/** False when the row says it has no subfolders, undefined when it does not say. */
+function hasSubfolders(row: IFolderRow): boolean | undefined {
+  if (row.Folders === undefined || row.Folders === null) {
+    return undefined;
+  }
+  const list = Array.isArray(row.Folders) ? row.Folders : row.Folders.results || [];
+  return list.length > 0;
+}
+
+export interface IWalkOptions {
+  /** Most requests to spend on this library. */
+  maxRequests: number;
+  /** Every folder (all-folders mode), or only the ones holding a real share of the storage (biggest-folders mode). */
+  all: boolean;
+}
+
 /**
- * The biggest folders of a library with SharePoint's own storage figures,
- * without reading any files. Folders are opened biggest first, so the
- * request budget goes where the storage is; folders holding little of the
- * library are listed but not opened. Works the same for flat libraries (no
- * folders to list), a few huge folders, or deep trees.
+ * The folders of a library with SharePoint's own storage figures, without
+ * reading any files. Folders are opened biggest first, so the request budget
+ * goes where the storage is. Each listing also says which folders have
+ * subfolders of their own, so folders with nothing below them cost no
+ * request. In biggest-folders mode, folders holding little of the library are
+ * listed but not opened. Works the same for flat libraries (no folders to
+ * list), a few huge folders, or deep trees.
  */
 export async function walkFolders(
   get: GetJson,
   library: ILibraryResult,
-  maxRequests: number
+  options: IWalkOptions
 ): Promise<{ folders: IFolderStat[]; note?: string }> {
   const root = libraryRoot(library);
   const base = `${library.webUrl}/_api/web`;
   const libraryTotal = library.metrics ? library.metrics.totalSize : 0;
-  let withMetrics = true;
+  const maxRequests = options.maxRequests;
+  const maxDepth = options.all ? ALL_FOLDERS_DEPTH : MAX_FOLDER_DEPTH;
+  const keep = options.all ? ALL_FOLDERS_KEPT : MAX_FOLDERS_KEPT;
+  const minShare = options.all ? 0 : MIN_SHARE_TO_OPEN;
+  // 0: figures and subfolder names in one request; 1: figures only; 2: each folder's figures asked separately.
+  // A 400 means the tenant does not support that form: drop to the next one for good.
+  let mode = 0;
   let requests = 0;
   let budgetSpent = false;
 
@@ -77,19 +105,29 @@ export async function walkFolders(
   const listChildren = async (path: string): Promise<IFolderRow[]> => {
     const folder =
       path === root ? `${base}/lists(guid'${library.id}')/RootFolder` : `${base}/GetFolderByServerRelativePath(decodedurl='${quotePath(path)}')`;
-    if (withMetrics) {
+    const forms = [
+      `${folder}/Folders?$select=Name,ServerRelativeUrl,ItemCount,StorageMetrics,Folders/Name&$expand=StorageMetrics,Folders`,
+      `${folder}/Folders?$select=Name,ServerRelativeUrl,ItemCount,StorageMetrics&$expand=StorageMetrics`
+    ];
+    const first = mode;
+    for (let form = mode; form < forms.length; form++) {
       try {
-        requests++;
-        return rows<IFolderRow>(
-          await get(`${folder}/Folders?$select=Name,ServerRelativeUrl,ItemCount,StorageMetrics&$expand=StorageMetrics`)
-        );
+        // A second try at the same folder in a lighter form counts as part of one listing.
+        if (form === first) {
+          requests++;
+        }
+        return rows<IFolderRow>(await get(forms[form]));
       } catch (err) {
         rethrowIfStopped(err);
-        // Some tenants do not expand StorageMetrics on a folder collection: ask for each folder's figures instead.
-        if (!(err instanceof HttpError) || err.status !== 400) {
-          throw err;
+        if (err instanceof HttpError && err.status === 400) {
+          mode = Math.max(mode, form + 1);
+          continue;
         }
-        withMetrics = false;
+        // Listing subfolders of every child can be too much for one folder: try the lighter form for this one.
+        if (form === 0) {
+          continue;
+        }
+        throw err;
       }
     }
     requests++;
@@ -120,7 +158,6 @@ export async function walkFolders(
   const found: IFolderStat[] = [];
   // Folders waiting to be opened, biggest first.
   const queue: { path: string; depth: number; stat?: IFolderStat }[] = [{ path: root, depth: 0 }];
-  let note: string | undefined;
 
   while (queue.length > 0) {
     if (requests >= maxRequests) {
@@ -150,19 +187,27 @@ export async function walkFolders(
       }
       const stat: IFolderStat = { path: url.substring(root.length + 1), depth: next.depth + 1, ...metricsOf(child.StorageMetrics) };
       found.push(stat);
-      if (stat.depth < MAX_FOLDER_DEPTH && toNumber(child.ItemCount) > 0 && stat.totalSize >= total * MIN_SHARE_TO_OPEN) {
+      if (
+        stat.depth < maxDepth &&
+        toNumber(child.ItemCount) > 0 &&
+        hasSubfolders(child) !== false &&
+        stat.totalSize >= total * minShare
+      ) {
         queue.push({ path: url, depth: stat.depth, stat });
       }
     }
   }
 
   found.sort((a, b) => b.totalSize - a.totalSize);
+  let note: string | undefined;
   if (found.length === 0) {
     note = 'No folders: every file is directly in the library';
-  } else if (found.length > MAX_FOLDERS_KEPT) {
-    note = `Showing the ${MAX_FOLDERS_KEPT} biggest of ${found.length} folders`;
+  } else if (found.length > keep) {
+    note = `Showing the ${keep} biggest of ${found.length} folders`;
   } else if (budgetSpent) {
-    note = 'Smaller folders were not opened, to keep the number of requests to SharePoint low';
+    note = options.all
+      ? `Folder listing stopped after ${maxRequests} requests to SharePoint: the biggest folders are complete, some smaller ones further down are missing`
+      : 'Smaller folders were not opened, to keep the number of requests to SharePoint low';
   }
-  return { folders: found.slice(0, MAX_FOLDERS_KEPT), note };
+  return { folders: found.slice(0, keep), note };
 }

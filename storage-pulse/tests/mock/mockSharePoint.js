@@ -65,6 +65,7 @@ function makeItems(count, seed, opts, now) {
  *   owner           whether the current user manages the web
  *   noFolderExpand  folder collections answer 400 to $expand=StorageMetrics (each folder is asked separately)
  *   folderListLimit folders with more direct children than this answer 500 (list view threshold) when listed
+ *   noChildExpand   folder collections answer 400 to $expand=Folders (subfolders are found by listing each folder)
  *   searchShape     'verbose': search answers in the odata=verbose shape (d.query, results arrays)
  *   searchOff       library ids search finds nothing in (excluded from search)
  *   searchIndexed   share of files in the search index (default 1)
@@ -88,6 +89,7 @@ export function createMockSharePoint(options = {}) {
     savedFiles: {},
     owner: true,
     noFolderExpand: false,
+    noChildExpand: false,
     folderListLimit: Infinity,
     searchShape: 'nometadata',
     searchOff: [],
@@ -317,8 +319,11 @@ export function createMockSharePoint(options = {}) {
     if (here.children.size + here.direct > opts.folderListLimit) {
       return resp(500, { 'odata.error': { message: { value: 'The attempted operation is prohibited because it exceeds the list view threshold.' } } });
     }
-    const expand = (q.get('$expand') || '').indexOf('StorageMetrics') >= 0;
+    const expands = (q.get('$expand') || '').split(',');
+    const expand = expands.indexOf('StorageMetrics') >= 0;
+    const withChildren = expands.indexOf('Folders') >= 0;
     if (expand && opts.noFolderExpand) return resp(400, { 'odata.error': { message: { value: 'The expression "StorageMetrics" is not valid.' } } });
+    if (withChildren && opts.noChildExpand) return resp(400, { 'odata.error': { message: { value: 'The expression "Folders" is not valid.' } } });
     const value = [];
     for (const child of here.children) {
       const s = stats.get(child);
@@ -328,6 +333,7 @@ export function createMockSharePoint(options = {}) {
         ItemCount: s.children.size + s.direct
       };
       if (expand) row.StorageMetrics = metricsBody(s);
+      if (withChildren) row.Folders = Array.from(s.children).map((c) => ({ Name: c.substring(c.lastIndexOf('/') + 1) }));
       value.push(row);
     }
     return resp(200, { value });

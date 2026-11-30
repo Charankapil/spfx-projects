@@ -271,3 +271,51 @@ test('reading an estimated library file by file replaces the estimate', async ()
   assert.equal(shown.fromEstimate, undefined);
   assert.equal(shown.files, after.files);
 });
+
+test('all-folders mode lists every folder, without a request for folders that have none below them', async () => {
+  const count = (log: string[]) => log.filter((l) => l.indexOf('/Folders?') >= 0 && l.indexOf('Scanned Records') + l.indexOf(BIG_ID) > -2).length;
+  for (const childExpand of [true, false]) {
+    const sp = createMockSharePoint({ bigItems: 60000, noChildExpand: !childExpand });
+    const service = new StorageScanService(sp.context as never);
+    const map = await service.mapSite(BASE, undefined, () => undefined);
+    const big = map.libraries.find((l) => l.id === BIG_ID)!;
+    const before = sp.log.length;
+    const estimated = await service.estimateSelected(map, [libraryKey(big)], BASE, () => undefined);
+    const folders = estimated.libraries.find((l) => l.id === BIG_ID)!.folders!;
+    // 8 year folders and the 32 box folders that hold files: all of them, at every depth.
+    assert.equal(folders.filter((f) => f.depth === 1).length, 8);
+    assert.equal(folders.filter((f) => f.depth === 2).length, 32);
+    const listings = count(sp.log.slice(before));
+    // Root and the 8 years; boxes have no subfolders, so they are only listed when the tenant cannot say so.
+    assert.equal(listings, childExpand ? 9 : 9 + 32 + 1, `${listings} folder listings`);
+  }
+});
+
+test('the standard scan reads small libraries exactly, estimates large ones, and lists every folder', async () => {
+  const sp = createMockSharePoint({ bigItems: 60000 });
+  const before = sp.log.length;
+  const result = await new StorageScanService(sp.context as never).standardScan(BASE, () => undefined);
+  assert.equal(result.scanKind, 'standard');
+  assert.equal(result.partial, undefined);
+  for (const lib of result.libraries) {
+    if (lib.itemCount <= 5000) {
+      assert.ok(!lib.unscanned && !lib.pending, `${lib.title} should be read file by file`);
+      assert.equal(lib.estimate, undefined);
+    } else {
+      assert.ok(lib.unscanned && lib.estimate && !lib.estimate.error, `${lib.title} should be estimated`);
+      assert.ok(!sp.log.slice(before).some((l: string) => l.indexOf(`${lib.id}')/items?$select`) >= 0), `${lib.title} was read item by item`);
+    }
+    if (lib.itemCount > 0) {
+      assert.ok(lib.folders, `${lib.title} has no folder list`);
+    }
+  }
+  // What the dashboard shows covers every library with files: exact ones plus estimates.
+  const view = forDisplay(result);
+  assert.equal(view.libraries.length, result.libraries.length);
+  const exact = await new StorageScanService(sp.context as never).scan(BASE, () => undefined);
+  assert.equal(exact.scanKind, 'deep');
+  const files = (r: IScanResult) => splitByThreshold(totalHistogram(r.libraries), 12).totalFiles;
+  assert.equal(files(view), files(exact), 'file counts of the standard scan should match a deep scan');
+  const restored = sanitizeResult(JSON.parse(JSON.stringify(result)), ORIGIN)!;
+  assert.equal(restored.scanKind, 'standard');
+});

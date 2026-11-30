@@ -27,7 +27,7 @@ const MAX_LARGE_FILES = 200;
 const MAX_TEXT = 1000;
 const MAX_RANGES = 2000;
 const MAX_GAPS = 2000;
-const MAX_FOLDERS = 300;
+const MAX_FOLDERS = 5000;
 
 /**
  * Percent-encodes each segment of a server-relative path, so names with
@@ -357,6 +357,7 @@ export function sanitizeResult(value: unknown, origin: string): IScanResult | un
       raw.paging && count(raw.paging.libraries) > 0
         ? { level: Math.min(2, Math.floor(count(raw.paging.level))), libraries: Math.floor(count(raw.paging.libraries)) }
         : undefined,
+    scanKind: raw.scanKind === 'standard' || raw.scanKind === 'deep' ? raw.scanKind : undefined,
     quickAfterMonths:
       typeof raw.quickAfterMonths === 'number' && isFinite(raw.quickAfterMonths) && raw.quickAfterMonths > 0
         ? Math.floor(raw.quickAfterMonths)

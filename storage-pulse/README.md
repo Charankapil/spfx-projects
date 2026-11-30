@@ -116,7 +116,6 @@ Nothing is stored anywhere else, and nothing is sent outside SharePoint.
 | | Default inactivity period | 1 year |
 | | Warn when results are older than (days, 0 = never) | 90 |
 | What to scan | Scan: whole site collection, or this site and its subsites | Whole site collection |
-| | How to scan: Quick, or Detailed (read every file) | Quick |
 | | Scan speed: Gentle, Balanced or Fast | Gentle |
 | | Include hidden libraries, such as the Preservation Hold Library | Off |
 | | Skip Site Pages, Site Assets, Style Library and Form Templates | Off |
@@ -148,24 +147,36 @@ scanned.
 4. **Site storage.** `_api/site?$select=Usage` gives the site collection
    total for context.
 
-### Quick and detailed scans
+### Standard and deep scans
 
 Reading files is the slow part: SharePoint returns at most 5,000 per
 request.
 
-- **Quick scan (the default)** skips that for libraries nobody has changed
-  for the chosen "Inactive after" period. SharePoint records the last time
-  a person changed anything in a list (`LastItemUserModifiedDate`), and
-  every folder's storage metrics carry the total file count, current size,
-  size with versions and last change. If both are older than the period,
-  every file in the library must be at least that old. The library is then
-  measured with one request.
-  - The split is exact up to that period.
-  - For longer periods, the dropdown marks the option "(approx.)" and those
-    libraries count by the date of their last change.
-  - They have no file-type breakdown and don't appear in the largest-files
-    list.
-- **Detailed scan** reads every file in every library.
+- **Start scan: the standard scan (the default).** It takes minutes,
+  whatever the size of the libraries:
+  - Every site and library is listed with SharePoint's own size and file
+    count.
+  - Libraries of up to 5,000 items are read file by file. That's one
+    request each, so they are exact and cost no more than an estimate.
+  - Larger libraries get an **instant estimate** from SharePoint search
+    (see *Instant estimates* below). They are marked *estimated from
+    search* on the dashboard.
+  - **Every folder** of every library is listed with SharePoint's storage
+    figures. Each listing also says which folders have subfolders, so
+    folders with nothing below them cost no request. The cap is 3,000
+    listings per library, biggest folders first.
+- **Deep scan** reads every file in every library: exact sizes, age, file
+  type and largest files for everything. Large libraries keep a breakdown
+  of their biggest folders. A library of a million files can take hours.
+  Progress is saved as it goes and **Resume scan** carries on where it
+  stopped.
+
+To get exact figures for just a few large libraries, use *Choose what to
+scan* and **Scan selected**.
+
+Scans saved by earlier versions may say *quick scan*. Those measured
+libraries nobody had changed for the chosen period as a whole, from their
+storage metrics. They still display as before.
 
 How many libraries are read at once, and how many requests are in flight,
 depends on the **scan speed** (see the next section).

@@ -213,6 +213,12 @@ export interface IScanResult {
    */
   paging?: { level: number; libraries: number };
   /**
+   * 'standard': small libraries read file by file, larger ones estimated from
+   * SharePoint search, every folder listed. 'deep': every file read. Missing
+   * on scans saved before v2.6.
+   */
+  scanKind?: 'standard' | 'deep';
+  /**
    * Only in a checkpoint of an unfinished scan. Libraries still `pending`
    * are read again on resume; ages stay measured from scanStartedAt.
    */

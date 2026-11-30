@@ -280,6 +280,16 @@ declare interface IStoragePulseWebPartStrings {
   ModeSite: string;
   ModeCentral: string;
   ModeCentralDescription: string;
+  StartScanHint: string;
+  DeepScan: string;
+  DeepScanHint: string;
+  StandardScanTag: string;
+  DeepScanTag: string;
+  FoldersFilter: string;
+  FoldersSortSize: string;
+  FoldersSortTree: string;
+  FoldersShowMore: string;
+  FoldersCount: string;
   ScanSelectedSaved: string;
   ErrorBoundaryTitle: string;
   ErrorBoundaryText: string;

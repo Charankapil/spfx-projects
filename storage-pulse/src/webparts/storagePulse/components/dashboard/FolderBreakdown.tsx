@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useMemo, useState } from 'react';
-import { DefaultButton, Icon, TooltipHost } from '@fluentui/react';
+import { DefaultButton, Icon, Pivot, PivotItem, SearchBox, TooltipHost } from '@fluentui/react';
 import * as strings from 'StoragePulseWebPartStrings';
 
 import { IScanResult } from '../../models/IScanResult';
@@ -18,7 +18,7 @@ interface IFolderBreakdownProps {
 }
 
 const COLLAPSED_ROWS = 12;
-const MAX_ROWS = 100;
+const PAGE_ROWS = 100;
 
 /**
  * The biggest folders of large libraries, straight from SharePoint's storage
@@ -26,21 +26,41 @@ const MAX_ROWS = 100;
  * each, so whole inactive folders stand out without reading their files.
  */
 export const FolderBreakdown: React.FC<IFolderBreakdownProps> = ({ result, thresholdMonths }) => {
-  const [showAll, setShowAll] = useState(false);
+  const [shown, setShown] = useState(COLLAPSED_ROWS);
+  const [filter, setFilter] = useState('');
+  const [order, setOrder] = useState<'size' | 'tree'>('size');
   const origin = useMemo(() => new URL(result.rootUrl).origin, [result]);
   const rows = useMemo(() => folderRows(result, thresholdMonths), [result, thresholdMonths]);
   const inactive = useMemo(() => inactiveFolders(rows), [rows]);
   const notes = useMemo(
-    () => result.libraries.filter((l) => l.foldersNote && l.folders).map((l) => `${l.title}: ${l.foldersNote}`),
+    () =>
+      result.libraries
+        .filter((l) => l.foldersNote && l.folders && l.folders.length > 0)
+        .map((l) => `${l.title}: ${l.foldersNote}`),
     [result]
   );
+
+  const manyLibraries = useMemo(() => new Set(rows.map((r) => r.libraryKey)).size > 1, [rows]);
+  const listed = useMemo(() => {
+    const needle = filter.trim().toLowerCase();
+    const matching = needle
+      ? rows.filter((r) => r.path.toLowerCase().indexOf(needle) >= 0 || r.libraryTitle.toLowerCase().indexOf(needle) >= 0)
+      : rows;
+    if (order === 'size') {
+      return matching;
+    }
+    // Tree order: each library, then its folders by path, so subfolders sit under their parent.
+    return matching.slice().sort((a, b) => {
+      const lib = `${a.webTitle}/${a.libraryTitle}/${a.libraryKey}`.localeCompare(`${b.webTitle}/${b.libraryTitle}/${b.libraryKey}`);
+      return lib !== 0 ? lib : a.path.toLowerCase().split('/').join('\u0000').localeCompare(b.path.toLowerCase().split('/').join('\u0000'));
+    });
+  }, [rows, filter, order]);
 
   if (rows.length === 0) {
     return null;
   }
   const period = thresholdLabel(thresholdMonths);
-  const manyLibraries = new Set(rows.map((r) => r.libraryKey)).size > 1;
-  const visible = rows.slice(0, showAll ? MAX_ROWS : COLLAPSED_ROWS);
+  const visible = listed.slice(0, shown);
 
   return (
     <section className={styles.card} aria-label={strings.FoldersTitle}>
@@ -69,6 +89,22 @@ export const FolderBreakdown: React.FC<IFolderBreakdownProps> = ({ result, thres
           </span>
         </div>
       )}
+      <div className={styles.cardHeader}>
+        <SearchBox
+          placeholder={strings.FoldersFilter}
+          ariaLabel={strings.FoldersFilter}
+          value={filter}
+          onChange={(_, v) => {
+            setFilter(v || '');
+            setShown(COLLAPSED_ROWS);
+          }}
+          styles={{ root: { minWidth: 220, flex: '1 1 220px', maxWidth: 420 } }}
+        />
+        <Pivot selectedKey={order} onLinkClick={(item) => item && setOrder(item.props.itemKey === 'tree' ? 'tree' : 'size')} headersOnly>
+          <PivotItem headerText={strings.FoldersSortSize} itemKey="size" />
+          <PivotItem headerText={strings.FoldersSortTree} itemKey="tree" />
+        </Pivot>
+      </div>
       <div className={styles.tableWrap}>
         <table className={styles.table}>
           <thead>
@@ -103,7 +139,7 @@ export const FolderBreakdown: React.FC<IFolderBreakdownProps> = ({ result, thres
                         </TooltipHost>
                       )}
                     </div>
-                    {manyLibraries && (
+                    {manyLibraries && (order === 'size' || row.depth === 1) && (
                       <div className={styles.subtle}>
                         {row.webTitle} › {row.libraryTitle}
                       </div>
@@ -121,13 +157,19 @@ export const FolderBreakdown: React.FC<IFolderBreakdownProps> = ({ result, thres
           </tbody>
         </table>
       </div>
-      {notes.length > 0 && <p className={styles.footnote}>{notes.join(' · ')}</p>}
-      {rows.length > COLLAPSED_ROWS && (
+      <p className={styles.footnote}>
+        {format(strings.FoldersCount, { shown: Math.min(shown, listed.length).toLocaleString(), total: listed.length.toLocaleString() })}
+        {notes.length > 0 && ` · ${notes.join(' · ')}`}
+      </p>
+      {listed.length > shown && (
         <DefaultButton
           className={styles.showAll}
-          text={showAll ? strings.ShowFewer : format(strings.ShowTop, { count: Math.min(rows.length, MAX_ROWS) })}
-          onClick={() => setShowAll(!showAll)}
+          text={format(strings.FoldersShowMore, { count: Math.min(PAGE_ROWS, listed.length - shown) })}
+          onClick={() => setShown(shown + PAGE_ROWS)}
         />
+      )}
+      {shown > COLLAPSED_ROWS && (
+        <DefaultButton className={styles.showAll} text={strings.ShowFewer} onClick={() => setShown(COLLAPSED_ROWS)} />
       )}
     </section>
   );

@@ -185,13 +185,13 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
   const selectedRef = useRef<Set<string>>(selected);
   selectedRef.current = selected;
 
-  const { scope, includeHidden, excludeSystemLibraries, excludedLibraries, scanMode, scanSpeed, tuning, onSaved } = props;
+  const { scope, includeHidden, excludeSystemLibraries, excludedLibraries, scanSpeed, tuning, onSaved } = props;
   /**
    * Runs a full scan, resumes an unfinished one, or (retry) re-reads only what
    * failed in the current result; then saves the result for owners.
    */
   const runScan = useCallback(
-    (kind: 'full' | 'retry' | 'resume' | 'map' | 'selected' | 'estimate') => {
+    (kind: 'standard' | 'deep' | 'retry' | 'resume' | 'map' | 'selected' | 'estimate') => {
       const retry = kind === 'retry';
       const map = kind === 'map';
       const service = serviceRef.current as StorageScanService;
@@ -209,8 +209,10 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
         includeHidden,
         excludeSystemLibraries,
         excludedLibraries,
-        // Quick scans measure libraries unchanged for the chosen "Inactive after" period as a whole.
-        quickAfterMonths: scanMode === 'quick' ? threshold : undefined,
+        // A deep scan reads every file; nothing is measured as a whole.
+        quickAfterMonths: undefined,
+        // Reading files lists the biggest folders of large libraries; estimates list every folder.
+        folderDetail: kind === 'estimate' ? ('all' as const) : ('biggest' as const),
         speed: scanSpeed,
         ...(tuning || {})
       };
@@ -227,7 +229,11 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
         try {
           scanned =
             kind === 'resume' && unfinished
-              ? await service.resume(unfinished, options, onProgress, checkpoint)
+              ? unfinished.scanKind === 'standard'
+                ? await service.continueStandard(unfinished, options, onProgress, checkpoint)
+                : await service.resume(unfinished, options, onProgress, checkpoint)
+              : kind === 'standard'
+              ? await service.standardScan(options, onProgress, checkpoint)
               : map
               ? await service.mapSite(options, previous, onProgress)
               : kind === 'selected' && previous
@@ -321,9 +327,10 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
       };
       run().catch(() => undefined);
     },
-    [scope, includeHidden, excludeSystemLibraries, excludedLibraries, scanMode, scanSpeed, tuning, threshold, savesForEveryone, onSaved]
+    [scope, includeHidden, excludeSystemLibraries, excludedLibraries, scanSpeed, tuning, savesForEveryone, onSaved]
   );
-  const startScan = useCallback(() => runScan('full'), [runScan]);
+  const startScan = useCallback(() => runScan('standard'), [runScan]);
+  const deepScan = useCallback(() => runScan('deep'), [runScan]);
   const retryFailed = useCallback(() => runScan('retry'), [runScan]);
   const resumeScan = useCallback(() => runScan('resume'), [runScan]);
   const refreshMap = useCallback(() => runScan('map'), [runScan]);
@@ -381,7 +388,15 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
     };
     lastScanLine =
       format(who ? strings.LastScanned : strings.LastScannedNoName, values) +
-      ` \u00b7 ${result.quickAfterMonths !== undefined ? strings.QuickScanTag : strings.DetailedScanTag}` +
+      ` \u00b7 ${
+        result.scanKind === 'standard'
+          ? strings.StandardScanTag
+          : result.scanKind === 'deep'
+          ? strings.DeepScanTag
+          : result.quickAfterMonths !== undefined
+          ? strings.QuickScanTag
+          : strings.DetailedScanTag
+      }` +
       (partialCover && cover ? ` \u00b7 ${format(strings.MapCoverage, { done: cover.scanned, total: cover.total })}` : '');
     ageDays = Math.floor((Date.now() - completed.getTime()) / DAY_MS);
   }
@@ -423,10 +438,20 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
           {canScan && !isScanning && (
             <PrimaryButton
               text={result ? strings.RunNewScan : strings.StartScan}
+              title={strings.StartScanHint}
               iconProps={{ iconName: result ? 'Refresh' : 'Search' }}
               onClick={startScan}
               disabled={isLoadingSaved}
               className={styles.scanButton}
+            />
+          )}
+          {canScan && !isScanning && (
+            <DefaultButton
+              text={strings.DeepScan}
+              title={strings.DeepScanHint}
+              iconProps={{ iconName: 'SearchAndApps' }}
+              onClick={deepScan}
+              disabled={isLoadingSaved}
             />
           )}
           {canScan && !isScanning && (
@@ -554,10 +579,12 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
             <Stack horizontal wrap horizontalAlign="center" tokens={{ childrenGap: 8 }}>
               <PrimaryButton
                 text={strings.StartScan}
+                title={strings.StartScanHint}
                 iconProps={{ iconName: 'Search' }}
                 onClick={startScan}
                 className={styles.scanButton}
               />
+              <DefaultButton text={strings.DeepScan} title={strings.DeepScanHint} iconProps={{ iconName: 'SearchAndApps' }} onClick={deepScan} />
               <DefaultButton text={strings.MapButton} iconProps={{ iconName: 'BulletedTreeList' }} onClick={openMap} />
             </Stack>
           )}

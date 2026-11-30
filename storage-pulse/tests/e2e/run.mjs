@@ -27,7 +27,7 @@ async function open(scenario, viewport = { width: 1240, height: 900 }) {
 }
 
 async function scanToEnd(page) {
-  await page.getByRole('button', { name: /Start scan|Run new scan/ }).first().click();
+  await page.getByRole('button', { name: 'Deep scan' }).first().click();
   await page.getByText('Where the inactive storage is').waitFor({ timeout: 120000 });
   await page.waitForTimeout(1500); // count-up animations
 }
@@ -78,7 +78,7 @@ test('failures are listed with their reason, and Retry failed fixes them', async
 
 test('throttling shows a calm status, never an error, and the scan finishes with exact totals', async () => {
   const { page, errors } = await open({ mock: { tenantLimit: { perSecond: 5, retryAfterSec: 2 }, extraLibraries: 8 } });
-  await page.getByRole('button', { name: /Start scan/ }).first().click();
+  await page.getByRole('button', { name: 'Deep scan' }).first().click();
   await page.getByText('SharePoint asked the scan to slow down').waitFor({ timeout: 60000 });
   assert.ok(await page.getByText(/Nothing is lost|request\(s\) at a time|Slowed down/).first().isVisible());
   if (shots) {
@@ -102,7 +102,7 @@ test('long throttling pauses with progress saved; a later visit offers Resume an
     mock: { outage: { afterRequests: 25, forMs: 6000 }, extraLibraries: 10 },
     props: { tuning: { throttlePatienceMs: 1500, checkpointEveryMs: 0 } }
   });
-  await page.getByRole('button', { name: /Start scan/ }).first().click();
+  await page.getByRole('button', { name: 'Deep scan' }).first().click();
   await page.getByText(/SharePoint is throttling requests, so the scan paused/).waitFor({ timeout: 60000 });
   // A pause is a warning with a way forward, not an error.
   assert.equal(await page.getByText(/scan failed/i).count(), 0);
@@ -138,7 +138,7 @@ test('an unfinished scan can be discarded, and visitors are not offered it', asy
     mock: { outage: { afterRequests: 25, forMs: 6000 }, extraLibraries: 6 },
     props: { tuning: { throttlePatienceMs: 1500, checkpointEveryMs: 0 } }
   });
-  await page.getByRole('button', { name: /Start scan/ }).first().click();
+  await page.getByRole('button', { name: 'Deep scan' }).first().click();
   await page.getByRole('button', { name: 'Resume scan' }).waitFor({ timeout: 60000 });
   await page.evaluate(() => window.__sp.endOutage());
   // A visitor (not an owner) does not see the owner's unfinished scan.
@@ -170,16 +170,29 @@ test('SharePoint answering 406 does not abandon libraries, and the dashboard say
   await page.close();
 });
 
-test('a quick scan marks libraries measured as a whole and approximate periods', async () => {
-  const { page } = await open({ mock: {} });
-  await scanToEnd(page);
-  assert.ok(await page.getByText(/Quick scan: \d+ libraries/).isVisible());
-  assert.ok(await page.getByText(/measured as a whole/).first().isVisible());
-  assert.ok(await page.getByText(/Where the site collection storage goes/).isVisible());
-  await page.getByRole('combobox').click();
-  assert.ok(await page.getByRole('option', { name: '2 years (approx.)' }).isVisible());
-  assert.ok(await page.getByRole('option', { name: '6 months', exact: true }).isVisible());
-  await page.keyboard.press('Escape');
+test('standard scan: small libraries read exactly, large ones estimated from search, every folder listed', async () => {
+  const { page, errors } = await open({ mock: { bigItems: 60000 } });
+  await page.getByRole('button', { name: 'Start scan' }).first().click();
+  await page.getByText('Where the inactive storage is').waitFor({ timeout: 120000 });
+  await page.getByText(/shown from SharePoint search estimates/).first().waitFor();
+  await page.getByText(/standard scan/).first().waitFor();
+  // The large library was not read file by file; a small one was.
+  const reads = await page.evaluate(() => ({
+    big: window.__sp.log.filter((l) => l.indexOf("cccccccc-0000-0000-0000-000000000001')/items?$select") >= 0).length,
+    assets: window.__sp.log.filter((l) => l.indexOf("aaaaaaaa-0000-0000-0000-000000000002')/items?$select") >= 0).length
+  }));
+  assert.equal(reads.big, 0);
+  assert.ok(reads.assets > 0);
+  // Every folder, as a tree, and filterable.
+  await page.getByRole('heading', { name: 'Folders', exact: true }).waitFor();
+  await page.getByRole('tab', { name: 'As a tree' }).click();
+  await page.getByPlaceholder('Filter folders').fill('Box 33');
+  await page.getByText('Year 2017/Box 33').waitFor();
+  if (shots) {
+    await page.getByPlaceholder('Filter folders').fill('');
+    await page.locator('section[aria-label="Folders"]').screenshot({ path: path.join(shots, 'folders-tree.png') });
+  }
+  assert.deepEqual(errors, []);
   await page.close();
 });
 
@@ -270,13 +283,13 @@ test('instant estimate: a large library is on the dashboard in seconds, from sea
   await page.getByRole('checkbox', { name: 'Select Scanned Records' }).first().click({ force: true });
   await page.getByRole('button', { name: 'Instant estimate' }).click();
   await page.getByText(/shown from SharePoint search estimates/).first().waitFor({ timeout: 60000 });
-  await page.getByRole('heading', { name: 'Biggest folders' }).waitFor();
+  await page.getByRole('heading', { name: 'Folders', exact: true }).waitFor();
   await page.getByText('Year 2016', { exact: true }).waitFor();
   await page.getByText(/estimated from search/).first().waitFor();
   // Nothing was read file by file.
   assert.equal(await page.evaluate(() => window.__sp.log.filter((l) => l.indexOf('/items') >= 0).length), 0);
   if (shots) {
-    await page.locator('section[aria-label="Biggest folders"]').screenshot({ path: path.join(shots, 'folders.png') });
+    await page.locator('section[aria-label="Folders"]').screenshot({ path: path.join(shots, 'folders.png') });
   }
   // The map marks it as estimated, and the estimate was saved for everyone.
   await page.getByRole('button', { name: 'Choose what to scan' }).first().click();
@@ -356,7 +369,7 @@ test('old results show the stale banner', async () => {
 
 test('Cancel stops a scan straight away during throttling', async () => {
   const { page } = await open({ mock: { alwaysThrottle: true } });
-  await page.getByRole('button', { name: 'Start scan' }).first().click();
+  await page.getByRole('button', { name: 'Deep scan' }).first().click();
   // Wait until the always-throttled library has been asked for items (the scan is now in its 120 s wait).
   await page.waitForFunction(
     () => window.__sp.log.some((l) => l.indexOf("dddddddd-0000-0000-0000-000000000001')/items?$select=Id,FSObjType") >= 0),
@@ -378,7 +391,7 @@ test('Cancel stops a scan straight away during throttling', async () => {
 
 test('dark mode and phone width render without horizontal scrolling', async () => {
   const { page, errors } = await open({ mock: { bigItems: 150000, extraLibraries: 20 }, props: { theme: { isDark: true } } });
-  await page.getByRole('button', { name: 'Start scan' }).first().click();
+  await page.getByRole('button', { name: 'Deep scan' }).first().click();
   await page.waitForFunction(() => /Items read/i.test(document.body.innerText), null, { timeout: 30000 });
   await page.waitForTimeout(700);
   if (shots) {

@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.6.0
+
+### Changed
+- **Start scan is now the standard scan.** It lists every site and
+  library, reads libraries of up to 5,000 items file by file (one request
+  each, exact), and gives every larger library an instant estimate from
+  SharePoint search. A site with million-file libraries is covered in
+  minutes.
+- **Deep scan** (new button) reads every file in every library. It
+  replaces the *How to scan* setting: a deep scan never measures libraries
+  as a whole.
+
+### Added
+- **Every folder** in instant estimates and standard scans, not only the
+  biggest. Each listing also says which folders have subfolders, so
+  folders with nothing below them cost no request, and the walk goes to
+  any depth (up to 3,000 listings per library). Tenants that do not
+  support this fall back to listing each folder.
+- The folder card (now *Folders*) has a filter, *Biggest first* and *As a
+  tree* views, and shows more in steps of 100.
+
+
 ## 2.5.0
 
 ### Added

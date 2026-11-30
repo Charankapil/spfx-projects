@@ -190,13 +190,6 @@ export default class StoragePulseWebPart extends BaseClientSideWebPart<IStorageP
                         ]
                       })
                     ]),
-                PropertyPaneDropdown('scanMode', {
-                  label: strings.ScanModeLabel,
-                  options: [
-                    { key: 'quick', text: strings.ScanModeQuick },
-                    { key: 'detailed', text: strings.ScanModeDetailed }
-                  ]
-                }),
                 PropertyPaneDropdown('scanSpeed', {
                   label: strings.ScanSpeedLabel,
                   options: [

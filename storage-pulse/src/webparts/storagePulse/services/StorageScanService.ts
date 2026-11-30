@@ -27,6 +27,7 @@ import {
 } from './RequestGovernor';
 import { encodePath } from './safeData';
 import { walkFolders } from './folderWalk';
+import { libraryKey } from './siteMap';
 import { estimateFromSearch } from './searchEstimate';
 
 export { HttpError, ScanCancelledError, ScanPausedError };
@@ -82,6 +83,13 @@ export interface IScanOptions {
   checkpointEveryMs?: number;
   /** Wait before the automatic second pass over libraries that failed for a transient reason (default 15 seconds). */
   autoRetryDelayMs?: number;
+  /**
+   * Folder breakdowns: 'biggest' (default for reading files) lists the folders
+   * holding most of the storage of libraries over the list view threshold;
+   * 'all' lists every folder of every library (instant estimates and the
+   * standard scan).
+   */
+  folderDetail?: 'biggest' | 'all';
   /** Test hook: overrides parts of the speed profile (for example minGapMs: 0). */
   profileOverride?: Partial<ISpeedProfile>;
 }
@@ -161,6 +169,10 @@ export const FOLDER_WALK_MIN_ITEMS = 5000;
 function folderBudget(itemCount: number): number {
   return itemCount >= 100000 ? 60 : 15;
 }
+/** All-folders mode: at most this many requests per library (folders with no subfolders cost none). */
+const ALL_FOLDERS_BUDGET = 3000;
+/** The standard scan reads libraries up to this size file by file (one request: exact and as cheap as an estimate). */
+export const EXACT_READ_MAX_ITEMS = 5000;
 
 type FileTypeMap = Map<string, IFileTypeStat>;
 
@@ -217,6 +229,7 @@ interface IRun {
   scanStart: Date;
   options: IScanOptions;
   previousPaging?: { level: number; libraries: number };
+  scanKind?: 'standard' | 'deep';
 }
 
 export class StorageScanService {
@@ -632,8 +645,12 @@ export class StorageScanService {
   }
 
   /** SharePoint's figures for the biggest folders of a large library (no files are read). */
-  private async addFolders(library: ILibraryResult): Promise<void> {
-    const { folders, note } = await walkFolders(<T>(url: string) => this.getJson<T>(url), library, folderBudget(library.itemCount));
+  private async addFolders(library: ILibraryResult, all: boolean): Promise<void> {
+    const { folders, note } = await walkFolders(
+      <T>(url: string) => this.getJson<T>(url),
+      library,
+      all ? { maxRequests: ALL_FOLDERS_BUDGET, all: true } : { maxRequests: folderBudget(library.itemCount), all: false }
+    );
     library.folders = folders;
     library.foldersNote = note;
     library.foldersAt = new Date().toISOString();
@@ -946,8 +963,9 @@ export class StorageScanService {
         progress.currentItem = library.url;
         onProgress({ ...progress });
         library.metrics = (await this.getStorageMetrics(library.webUrl, library.id)) || library.metrics;
-        if (library.itemCount >= FOLDER_WALK_MIN_ITEMS && !library.folders) {
-          await this.addFolders(library);
+        const allFolders = options.folderDetail === 'all';
+        if (!library.folders && (allFolders ? library.itemCount > 0 : library.itemCount >= FOLDER_WALK_MIN_ITEMS)) {
+          await this.addFolders(library, allFolders);
         }
         if (!library.readState && this.measureAsWhole(library, library.metrics, scanStart, options.quickAfterMonths)) {
           progress.itemsRead += library.itemCount;
@@ -1111,6 +1129,7 @@ export class StorageScanService {
         excludedLibraries: run.options.excludedLibraries
       },
       quickAfterMonths: run.options.quickAfterMonths,
+      scanKind: run.scanKind,
       paging: this.pagingSummary(run.previousPaging),
       // Libraries left on the map (not selected for this run) are neither done nor pending.
       partial: {
@@ -1188,7 +1207,7 @@ export class StorageScanService {
     await this.discoverWebs(rootUrl, rootTitle, webs, libraries, options, progress, emit);
 
     const largest: ILargeFile[] = [];
-    const run: IRun = { scope, rootUrl, rootTitle, webs, libraries, largest, scanStart, options };
+    const run: IRun = { scope, rootUrl, rootTitle, webs, libraries, largest, scanStart, options, scanKind: 'deep' };
     this.run = run;
     storagePromise.then((bytes) => (run.siteStorageBytes = bytes)).catch(() => undefined);
 
@@ -1224,6 +1243,7 @@ export class StorageScanService {
         excludedLibraries: options.excludedLibraries
       },
       quickAfterMonths: options.quickAfterMonths,
+      scanKind: 'deep',
       paging: this.pagingSummary()
     };
   }
@@ -1275,7 +1295,8 @@ export class StorageScanService {
       largest,
       scanStart,
       options: resumeOptions,
-      previousPaging: copy.paging
+      previousPaging: copy.paging,
+      scanKind: copy.scanKind
     };
     this.run = run;
     storagePromise.then((bytes) => (run.siteStorageBytes = bytes)).catch(() => undefined);
@@ -1489,8 +1510,9 @@ export class StorageScanService {
         progress.currentItem = lib.url;
         emit(progress);
         lib.metrics = (await this.getStorageMetrics(lib.webUrl, lib.id)) || lib.metrics;
-        if (lib.itemCount >= FOLDER_WALK_MIN_ITEMS) {
-          await this.addFolders(lib);
+        const biggestOnly = options.folderDetail === 'biggest';
+        if (biggestOnly ? lib.itemCount >= FOLDER_WALK_MIN_ITEMS : lib.itemCount > 0) {
+          await this.addFolders(lib, !biggestOnly);
         }
         lib.estimate = await estimateFromSearch(get, lib, new Date());
         if (lib.estimate.error) {
@@ -1510,6 +1532,53 @@ export class StorageScanService {
     progress.phase = 'completed';
     emit(progress);
     return { ...copy, scannedBy: this.context.pageContext.user.displayName };
+  }
+
+  /**
+   * The standard scan: lists every site and library, reads small libraries
+   * file by file (one request each, exact), and gives every larger library an
+   * instant estimate from SharePoint search, with every folder listed from
+   * storage metrics. Minutes for any site, whatever its libraries' size; the
+   * deep scan reads every file.
+   */
+  public async standardScan(
+    options: IScanOptions,
+    onProgress: (p: IScanProgress) => void,
+    onCheckpoint?: (snapshot: IScanResult) => Promise<void> | void
+  ): Promise<IScanResult> {
+    const standard: IScanOptions = { ...options, quickAfterMonths: undefined, folderDetail: 'all' };
+    const map = await this.mapSite(standard, undefined, onProgress);
+    map.scanKind = 'standard';
+    for (const lib of map.libraries) {
+      if (lib.itemCount <= EXACT_READ_MAX_ITEMS) {
+        delete lib.unscanned;
+        lib.pending = true;
+      }
+    }
+    return this.continueStandard(map, standard, onProgress, onCheckpoint);
+  }
+
+  /**
+   * The rest of a standard scan: reads the libraries still pending, then
+   * estimates the ones not read. Also finishes a standard scan that was
+   * paused or interrupted.
+   */
+  public async continueStandard(
+    previous: IScanResult,
+    options: IScanOptions,
+    onProgress: (p: IScanProgress) => void,
+    onCheckpoint?: (snapshot: IScanResult) => Promise<void> | void
+  ): Promise<IScanResult> {
+    const standard: IScanOptions = { ...options, quickAfterMonths: undefined, folderDetail: 'all' };
+    let result: IScanResult = { ...previous, scanKind: 'standard' };
+    if (result.libraries.some((l) => l.pending)) {
+      result = await this.resume(result, standard, onProgress, onCheckpoint);
+    }
+    const rest = result.libraries.filter((l) => l.unscanned).map(libraryKey);
+    if (rest.length > 0) {
+      result = await this.estimateSelected(result, rest, standard, onProgress);
+    }
+    return { ...result, scanKind: 'standard', partial: undefined, scanCompletedAt: new Date().toISOString() };
   }
 
   /** How many libraries needed a more conservative query form, for the dashboard note. */
