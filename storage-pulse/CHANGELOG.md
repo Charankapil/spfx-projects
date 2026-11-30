@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.6.1
+
+### Added
+- **Other site collections** button in the header of a normal Storage
+  Pulse page, for people who may scan. It opens the central overview right
+  there, with *Back to this site*. Until now the central overview was only
+  reachable by changing *What it scans* in the web part settings.
+
+
 ## 2.6.0
 
 ### Changed

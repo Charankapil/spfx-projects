@@ -257,6 +257,7 @@ export const CentralPulse: React.FC<IStoragePulseProps> = (props) => {
         key={siteKey(open.url)}
         scope="siteCollection"
         targetSite={open}
+        onExit={undefined}
         onBack={() => {
           setOpen(undefined);
           reload();
@@ -308,6 +309,7 @@ export const CentralPulse: React.FC<IStoragePulseProps> = (props) => {
           </div>
         </div>
         <Stack horizontal wrap verticalAlign="end" tokens={{ childrenGap: 8 }} className={styles.heroActions}>
+          {props.onExit && <DefaultButton text={strings.BackToSite} iconProps={{ iconName: 'Back' }} onClick={props.onExit} />}
           <Dropdown
             label={strings.InactiveAfterLabel}
             ariaLabel={strings.InactiveAfterAria}

@@ -301,9 +301,16 @@ avoids), so list your admins by name.
 
 ### Central mode: every site collection from one page
 
-Set *What it scans* to **Any site collection (central overview)** and the
-web part becomes a control centre. Put it on a site only your admins can
-open.
+Two ways in:
+
+- On any Storage Pulse page, people who may scan see **Other site
+  collections** in the header. It opens the overview on that page, and
+  **Back to this site** returns.
+- Or set *What it scans* to **Any site collection (central overview)** in
+  the web part settings, and the page opens on the overview. Put it on a
+  site only your admins can open.
+
+Either way, results are saved on the site hosting the page.
 
 - **Scan a site collection** lists the site collections you can open, from
   SharePoint search (OneDrive is not included). You can also paste the

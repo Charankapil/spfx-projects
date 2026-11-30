@@ -344,6 +344,25 @@ test('central mode: scan other site collections from one page, see them side by 
   await page.close();
 });
 
+test('a normal page offers the other site collections straight from its header, and goes back', async () => {
+  const { page, errors } = await open({ mock: {} });
+  await page.getByRole('button', { name: 'Other site collections' }).click();
+  await page.getByText('Storage across your site collections').waitFor({ timeout: 30000 });
+  await page.getByRole('button', { name: 'Scan a site collection' }).first().click();
+  await page.getByRole('button', { name: 'Open Legal' }).click();
+  await page.getByRole('heading', { name: 'Legal' }).waitFor({ timeout: 30000 });
+  // Inside a site, back goes to the overview; from the overview, back goes to this page's own view.
+  await page.getByRole('button', { name: 'All site collections' }).click();
+  await page.getByRole('button', { name: 'Back to this site' }).click();
+  await page.getByRole('button', { name: 'Other site collections' }).waitFor();
+  // People who may not scan are not offered it.
+  await page.evaluate(() => window.__remount(false));
+  await page.getByText(/Ask a site owner or administrator/).waitFor({ timeout: 15000 });
+  assert.equal(await page.getByRole('button', { name: 'Other site collections' }).count(), 0);
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
 test('naming the people who may scan replaces site ownership', async () => {
   const listed = await open({ mock: { owner: false }, props: { scanPermission: 'people', scanAllowedPeople: ['ALEX@contoso.com'] } });
   await listed.page.getByRole('button', { name: 'Start scan' }).first().waitFor({ timeout: 15000 });

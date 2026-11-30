@@ -196,6 +196,9 @@ define([], function () {
     FoldersSortTree: 'As a tree',
     FoldersShowMore: 'Show {count} more',
     FoldersCount: '{shown} of {total} folders',
+    OtherSites: 'Other site collections',
+    OtherSitesHint: 'Scan any other site collection you can open, from this page, and see them all side by side. Results are saved on this site.',
+    BackToSite: 'Back to this site',
     ScanSelectedSaved: 'Scan saved: {done} of {total} libraries are now covered.',
 
     // Empty state

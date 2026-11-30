@@ -17,6 +17,7 @@ import styles from './StoragePulse.module.scss';
 import { Dashboard } from './dashboard/Dashboard';
 import { FolderBreakdown } from './dashboard/FolderBreakdown';
 import { formatDate, formatDuration } from './dashboard/format';
+import { CentralPulse } from './CentralPulse';
 import { ErrorBoundary } from './ErrorBoundary';
 import { PulseMark } from './PulseMark';
 import { ScanMap } from './ScanMap';
@@ -121,6 +122,8 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
   /** The site map (choose what to scan) is open, and the libraries ticked on it as `webUrl|libraryId`. */
   const [showMap, setShowMap] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  /** The central overview of other site collections, opened from this page. */
+  const [showCentral, setShowCentral] = useState(false);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -405,6 +408,16 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
   const rootClass = `${styles.storagePulse} ${props.theme.isDark ? styles.dark : ''}`;
   const rootStyle = props.theme.accent ? ({ '--sp-accent': props.theme.accent } as React.CSSProperties) : undefined;
 
+  if (showCentral) {
+    return (
+      <ErrorBoundary resetKey={props.context}>
+        <CentralPulse {...props} mode="central" onExit={() => setShowCentral(false)} />
+      </ErrorBoundary>
+    );
+  }
+  // Offered on a single-site page to people who may scan; not inside the central overview itself.
+  const offerCentral = canScan && !props.targetSite && props.mode !== 'central';
+
   return (
     <div className={rootClass} style={rootStyle}>
       <header className={styles.hero}>
@@ -459,6 +472,15 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
               text={strings.MapButton}
               iconProps={{ iconName: 'BulletedTreeList' }}
               onClick={openMap}
+              disabled={isLoadingSaved}
+            />
+          )}
+          {offerCentral && !isScanning && (
+            <DefaultButton
+              text={strings.OtherSites}
+              title={strings.OtherSitesHint}
+              iconProps={{ iconName: 'Globe' }}
+              onClick={() => setShowCentral(true)}
               disabled={isLoadingSaved}
             />
           )}

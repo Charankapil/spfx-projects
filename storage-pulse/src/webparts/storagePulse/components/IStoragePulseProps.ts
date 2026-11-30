@@ -44,6 +44,8 @@ export interface IStoragePulseProps {
   targetSite?: { url: string; title: string };
   /** Central mode: back to the overview. */
   onBack?: () => void;
+  /** Central overview opened from a single-site page: back to that page's own view. */
+  onExit?: () => void;
   /** Called after results have been saved, so the overview can refresh. */
   onSaved?: () => void;
 }
