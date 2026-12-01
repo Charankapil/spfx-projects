@@ -164,20 +164,33 @@ export async function estimateFromSearch(get: GetJson, library: ILibraryResult, 
         `&rowlimit=${LARGEST_KEPT}&sortlist='${encodeURIComponent('Size:descending')}'` +
           `&selectproperties='${encodeURIComponent('Path,Size,LastModifiedTime,Filename')}'`
       );
-    let largestResult = await largestQuery(scope);
-    const everything = await search(scope, '');
-    let anyFiles = everything.total;
-    if (anyFiles === 0) {
+    // One query per age band: files, size ranges and types of files of that age. All sent at once
+    // (the request governor still decides how many are in flight), together with the largest files.
+    const bandQueries = (s: string): Promise<IQueryResult>[] =>
+      AGE_BANDS.map((band) => {
+        const restrictions: string[] = [];
+        if (band.to !== undefined) {
+          restrictions.push(`LastModifiedTime>=${kqlDate(ageBoundary(now, band.to))}`);
+        }
+        if (band.from > 0) {
+          restrictions.push(`LastModifiedTime<${kqlDate(ageBoundary(now, band.from))}`);
+        }
+        return search(`${s} ${restrictions.join(' ')}`.trim(), `${typeRefiner},${sizeRefiner}`);
+      });
+    let answers = await Promise.all([largestQuery(scope), ...bandQueries(scope)]);
+    const found = (a: IQueryResult[]): number => a.slice(1).reduce((n, b) => n + b.total, 0);
+    if (found(answers) === 0) {
       // Some tenants do not match ListId; fall back to the library's address.
       const byPath = `path:"${new URL(library.url).origin}${libraryPath}" IsDocument:1`;
       const check = await search(byPath, '');
       if (check.total > 0) {
         scope = byPath;
-        anyFiles = check.total;
-        largestResult = await largestQuery(scope);
+        answers = await Promise.all([largestQuery(scope), ...bandQueries(scope)]);
       }
     }
-    if (anyFiles === 0) {
+    const largestResult = answers[0];
+    const bands = answers.slice(1);
+    if (found(answers) === 0) {
       return {
         at,
         files: 0,
@@ -224,19 +237,6 @@ export async function estimateFromSearch(get: GetJson, library: ILibraryResult, 
       return { bytes, files };
     };
 
-    // One query per age band: files, size ranges and types of files of that age.
-    const bands: IQueryResult[] = [];
-    for (const band of AGE_BANDS) {
-      const restrictions: string[] = [];
-      if (band.to !== undefined) {
-        restrictions.push(`LastModifiedTime>=${kqlDate(ageBoundary(now, band.to))}`);
-      }
-      if (band.from > 0) {
-        restrictions.push(`LastModifiedTime<${kqlDate(ageBoundary(now, band.from))}`);
-      }
-      bands.push(await search(`${scope} ${restrictions.join(' ')}`.trim(), `${typeRefiner},${sizeRefiner}`));
-    }
-
     // Average size of the most common types, so a type of big files is not sized like a type of small ones.
     const typeTotals = new Map<string, number>();
     bands.forEach((b) => b.types.forEach((n, ext) => typeTotals.set(ext, (typeTotals.get(ext) || 0) + n)));
@@ -247,13 +247,13 @@ export async function estimateFromSearch(get: GetJson, library: ILibraryResult, 
       .sort((a, b) => (typeTotals.get(b) || 0) - (typeTotals.get(a) || 0))
       .slice(0, TYPES_SIZED);
     const typeAverage = new Map<string, number>();
-    for (const ext of commonTypes) {
-      const r = await search(`${scope} FileType:"${ext}"`, sizeRefiner);
+    const typeAnswers = await Promise.all(commonTypes.map((ext) => search(`${scope} FileType:"${ext}"`, sizeRefiner)));
+    typeAnswers.forEach((r, i) => {
       const est = bytesOf(r.sizes);
       if (est.files > 0) {
-        typeAverage.set(ext, est.bytes / est.files);
+        typeAverage.set(commonTypes[i], est.bytes / est.files);
       }
-    }
+    });
 
     const histogram = emptyHistogram();
     const types = new Map<string, IFileTypeStat>();

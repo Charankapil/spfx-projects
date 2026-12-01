@@ -42,7 +42,11 @@ export const FolderBreakdown: React.FC<IFolderBreakdownProps> = ({ result, thres
     [result]
   );
 
-  const partialLibraries = useMemo(() => result.libraries.filter((l) => l.foldersPartial).length, [result]);
+  // Libraries with more folders than listed, and read libraries whose folders were not listed (small ones).
+  const partialLibraries = useMemo(
+    () => result.libraries.filter((l) => l.foldersPartial || (!l.folders && l.itemCount > 0 && !l.unscanned)).length,
+    [result]
+  );
   const manyLibraries = useMemo(() => new Set(rows.map((r) => r.libraryKey)).size > 1, [rows]);
   const listed = useMemo(() => {
     const needle = filter.trim().toLowerCase();

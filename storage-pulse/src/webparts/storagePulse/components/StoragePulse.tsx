@@ -214,8 +214,6 @@ export const StoragePulse: React.FC<IStoragePulseProps> = (props) => {
         excludedLibraries,
         // A deep scan reads every file; nothing is measured as a whole.
         quickAfterMonths: undefined,
-        // Reading files lists the biggest folders of large libraries; estimates list every folder.
-        folderDetail: kind === 'estimate' ? ('all' as const) : ('biggest' as const),
         speed: scanSpeed,
         ...(tuning || {})
       };

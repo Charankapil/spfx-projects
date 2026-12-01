@@ -272,38 +272,47 @@ test('reading an estimated library file by file replaces the estimate', async ()
   assert.equal(shown.files, after.files);
 });
 
-test('folders with nothing below them cost no request; "List every folder" finishes what a scan left', async () => {
-  const listingsOf = (log: string[]) => log.filter((l) => l.indexOf('/Folders?') >= 0 && l.indexOf('Scanned Records') >= 0).length +
-    log.filter((l) => l.indexOf(`${BIG_ID}')/RootFolder/Folders?`) >= 0).length;
+test('estimates list folders the light way, never opening folders that have nothing below them', async () => {
+  const listingsOf = (log: string[]) =>
+    log.filter((l) => l.indexOf('/Folders?') >= 0 && (l.indexOf('Scanned Records') >= 0 || l.indexOf(`${BIG_ID}')/RootFolder`) >= 0)).length;
+  const sp = createMockSharePoint({ bigItems: 60000 });
+  const service = new StorageScanService(sp.context as never);
+  const map = await service.mapSite(BASE, undefined, () => undefined);
+  const key = libraryKey(map.libraries.find((l) => l.id === BIG_ID)!);
+  const before = sp.log.length;
+  const estimated = await service.estimateSelected(map, [key], BASE, () => undefined);
+  const big = estimated.libraries.find((l) => l.id === BIG_ID)!;
+  const during = sp.log.slice(before);
+  // An instant estimate never asks for subfolders of subfolders (heavy on big folders).
+  assert.ok(!during.some((l: string) => l.indexOf('$expand=StorageMetrics,Folders') >= 0));
+  // Root and the 8 years: the boxes' items are all files (ItemCount = file count), so they are not opened.
+  assert.equal(listingsOf(during), 9);
+  assert.equal(big.folders!.filter((f) => f.depth === 1).length, 8);
+  assert.equal(big.folders!.filter((f) => f.depth === 2).length, 32);
+  // Nothing was left unopened, so the list is complete.
+  assert.equal(big.foldersPartial, undefined);
+  // Its storage figures came with the map: not asked again.
+  assert.equal(during.filter((l: string) => l.indexOf(`${BIG_ID}')/RootFolder?$select=StorageMetrics`) >= 0).length, 0);
+});
+
+test('"List every folder" lists folders a scan left out, and leaves complete lists alone', async () => {
   for (const childExpand of [true, false]) {
     const sp = createMockSharePoint({ bigItems: 60000, noChildExpand: !childExpand });
     const service = new StorageScanService(sp.context as never);
-    const map = await service.mapSite(BASE, undefined, () => undefined);
-    const key = libraryKey(map.libraries.find((l) => l.id === BIG_ID)!);
-    const before = sp.log.length;
-    const estimated = await service.estimateSelected(map, [key], BASE, () => undefined);
-    const big = estimated.libraries.find((l) => l.id === BIG_ID)!;
-    const listings = listingsOf(sp.log.slice(before));
-    // An estimate spends at most a small, fixed number of folder listings.
-    assert.ok(listings <= 26, `${listings} folder listings in an estimate`);
-    if (childExpand) {
-      // Root and the 8 years; the boxes have no subfolders, so they cost nothing: every folder, in 9 listings.
-      assert.equal(listings, 9);
-      assert.equal(big.folders!.length, 40);
-      assert.equal(big.foldersPartial, undefined);
-    } else {
-      // Without subfolder names every box has to be listed: more than the budget, so the list is marked partial.
-      assert.equal(big.foldersPartial, true);
-      const all = await service.listAllFolders(estimated, BASE, () => undefined);
-      const done = all.libraries.find((l) => l.id === BIG_ID)!;
-      assert.equal(done.folders!.filter((f) => f.depth === 1).length, 8);
-      assert.equal(done.folders!.filter((f) => f.depth === 2).length, 32);
-      assert.equal(done.foldersPartial, undefined);
-      // Libraries already complete are left alone.
-      const again = sp.log.length;
-      await service.listAllFolders(all, BASE, () => undefined);
-      assert.equal(listingsOf(sp.log.slice(again)), 0);
-    }
+    const scanned = await service.standardScan(BASE, () => undefined);
+    // Small libraries were read in one request each, without a folder listing.
+    const small = scanned.libraries.filter((l) => l.itemCount > 0 && l.itemCount < 5000);
+    assert.ok(small.length > 0 && small.every((l) => !l.folders));
+    const all = await service.listAllFolders(scanned, BASE, () => undefined);
+    assert.ok(all.libraries.filter((l) => l.itemCount > 0).every((l) => l.folders && !l.foldersPartial));
+    const docs = all.libraries.find((l) => l.title === 'Documents' && l.webTitle === 'Finance')!;
+    assert.deepEqual(
+      docs.folders!.map((f) => f.path).sort(),
+      ['Team 0', 'Team 0/Current', 'Team 1', 'Team 1/Archive', 'Team 2', 'Team 2/Current', 'Team 3', 'Team 3/Archive']
+    );
+    const again = sp.log.length;
+    await service.listAllFolders(all, BASE, () => undefined);
+    assert.equal(sp.log.slice(again).filter((l: string) => l.indexOf('/Folders?') >= 0).length, 0);
   }
 });
 
@@ -313,7 +322,8 @@ test('a standard scan that stops part-way resumes without asking search again fo
   await new StorageScanService(sp.context as never).standardScan({ ...BASE, checkpointEveryMs: 0 }, () => undefined, (c) => {
     checkpoints.push(c);
   });
-  const midway = checkpoints.filter((c) => c.partial && c.libraries.some((l) => l.estimate) && c.libraries.some((l) => l.unscanned && !l.estimate))[0];
+  // Large libraries are estimated first, so a checkpoint has their estimates while small ones still wait to be read.
+  const midway = checkpoints.filter((c) => c.partial && c.libraries.some((l) => l.estimate) && c.libraries.some((l) => l.pending))[0];
   assert.ok(midway, 'no checkpoint was saved while estimating');
   assert.equal(midway.scanKind, 'standard');
   const restored = sanitizeResult(JSON.parse(JSON.stringify(midway)), ORIGIN)!;
@@ -342,10 +352,15 @@ test('the standard scan reads small libraries exactly, estimates large ones, and
       assert.ok(lib.unscanned && lib.estimate && !lib.estimate.error, `${lib.title} should be estimated`);
       assert.ok(!sp.log.slice(before).some((l: string) => l.indexOf(`${lib.id}')/items?$select`) >= 0), `${lib.title} was read item by item`);
     }
-    if (lib.itemCount > 0) {
-      assert.ok(lib.folders, `${lib.title} has no folder list`);
-    }
+    // Large libraries get their biggest folders; small ones cost one request and no folder listing.
+    assert.equal(!!lib.folders, lib.itemCount >= 5000, `${lib.title}: folders`);
+    // Storage figures are asked once per library (again only where the first answer was a refusal).
+    const metricsCalls = sp.log.slice(before).filter((l: string) => l.indexOf(`${lib.id}')/RootFolder?$select=StorageMetrics`) >= 0).length;
+    assert.equal(metricsCalls, lib.metrics ? 1 : 2, `${lib.title}: storage figures asked ${metricsCalls} times`);
   }
+  // The large library: its storage figures, at most 14 search queries and a few folder listings, nothing else.
+  const bigRequests = sp.log.slice(before).filter((l: string) => l.indexOf('Scanned Records') >= 0 || l.indexOf(BIG_ID) >= 0);
+  assert.ok(bigRequests.length <= 1 + 14 + 15, `${bigRequests.length} requests for the large library`);
   // What the dashboard shows covers every library with files: exact ones plus estimates.
   const view = forDisplay(result);
   assert.equal(view.libraries.length, result.libraries.length);

@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.6.3
+
+### Fixed
+- **Start scan took far longer than an instant estimate on large
+  libraries.** Since 2.6.0, folder listings also asked for every
+  subfolder's own subfolders, which is a heavy query on libraries of a
+  million files. Scans and instant estimates now list folders the
+  lightweight way again, as in 2.4. Only **List every folder** asks for
+  subfolder names.
+- A folder whose items are all files (SharePoint's item count equals its
+  file count) has no subfolders, so it is no longer opened. That saves
+  most folder listings at no cost.
+- Search queries for an estimate are sent together instead of one after
+  another, and a query that was not needed is gone. Each query falls back
+  on its own if SharePoint rejects the response format.
+- A standard scan estimates the large libraries first, then reads the
+  small ones (one request each). It no longer asks for each library's
+  storage figures twice, or lists folders in small libraries.
+- An unfinished standard scan no longer counts small libraries waiting to
+  be read as done.
+
+
 ## 2.6.2
 
 ### Fixed

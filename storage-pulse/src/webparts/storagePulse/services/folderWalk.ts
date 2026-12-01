@@ -52,13 +52,23 @@ function rethrowIfStopped(err: unknown): void {
   }
 }
 
-/** False when the row says it has no subfolders, undefined when it does not say. */
+/**
+ * False when a folder has no subfolders, undefined when that cannot be told
+ * without listing it. Subfolder names, when asked for, say so directly.
+ * Otherwise: ItemCount counts what is directly in the folder (files and
+ * folders), TotalFileCount every file below it. When they are equal, every
+ * item directly in it is a file, so there is nothing below to open.
+ */
 function hasSubfolders(row: IFolderRow): boolean | undefined {
-  if (row.Folders === undefined || row.Folders === null) {
-    return undefined;
+  if (row.Folders !== undefined && row.Folders !== null) {
+    const list = Array.isArray(row.Folders) ? row.Folders : row.Folders.results || [];
+    return list.length > 0;
   }
-  const list = Array.isArray(row.Folders) ? row.Folders : row.Folders.results || [];
-  return list.length > 0;
+  const m = row.StorageMetrics;
+  if (m && m.TotalFileCount !== undefined && row.ItemCount !== undefined && toNumber(row.ItemCount) === toNumber(m.TotalFileCount)) {
+    return false;
+  }
+  return undefined;
 }
 
 export interface IWalkOptions {
@@ -92,8 +102,11 @@ export async function walkFolders(
   const keep = options.all ? ALL_FOLDERS_KEPT : MAX_FOLDERS_KEPT;
   const minShare = options.all ? 0 : MIN_SHARE_TO_OPEN;
   // 0: figures and subfolder names in one request; 1: figures only; 2: each folder's figures asked separately.
-  // A 400 means the tenant does not support that form: drop to the next one for good.
-  let mode = 0;
+  // A 400 means the tenant does not support that form: drop to the next one for good. Asking for subfolder
+  // names is heavy on folders with many subfolders, so only listing every folder does it: it saves listing
+  // folders with nothing below them.
+  let mode = options.all ? 0 : 1;
+  let leftClosed = false;
   let requests = 0;
   let budgetSpent = false;
 
@@ -189,13 +202,13 @@ export async function walkFolders(
       }
       const stat: IFolderStat = { path: url.substring(root.length + 1), depth: next.depth + 1, ...metricsOf(child.StorageMetrics) };
       found.push(stat);
-      if (
-        stat.depth < maxDepth &&
-        toNumber(child.ItemCount) > 0 &&
-        hasSubfolders(child) !== false &&
-        stat.totalSize >= total * minShare
-      ) {
-        queue.push({ path: url, depth: stat.depth, stat });
+      if (toNumber(child.ItemCount) > 0 && hasSubfolders(child) !== false) {
+        if (stat.depth < maxDepth && stat.totalSize >= total * minShare) {
+          queue.push({ path: url, depth: stat.depth, stat });
+        } else {
+          // It may have subfolders that are not listed.
+          leftClosed = true;
+        }
       }
     }
     if (options.onProgress) {
@@ -204,15 +217,16 @@ export async function walkFolders(
   }
 
   found.sort((a, b) => b.totalSize - a.totalSize);
+  const complete = !budgetSpent && !leftClosed && queue.length === 0 && found.length <= keep;
   let note: string | undefined;
   if (found.length === 0) {
     note = 'No folders: every file is directly in the library';
   } else if (found.length > keep) {
     note = `Showing the ${keep} biggest of ${found.length} folders`;
-  } else if (budgetSpent) {
+  } else if (!complete) {
     note = options.all
       ? 'The biggest folders are listed; folders further down in smaller ones are not yet'
       : 'Smaller folders were not opened, to keep the number of requests to SharePoint low';
   }
-  return { folders: found.slice(0, keep), note, complete: !budgetSpent && found.length <= keep };
+  return { folders: found.slice(0, keep), note, complete };
 }

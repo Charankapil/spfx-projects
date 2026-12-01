@@ -83,13 +83,6 @@ export interface IScanOptions {
   checkpointEveryMs?: number;
   /** Wait before the automatic second pass over libraries that failed for a transient reason (default 15 seconds). */
   autoRetryDelayMs?: number;
-  /**
-   * Folder breakdowns: 'biggest' (default for reading files) lists the folders
-   * holding most of the storage of libraries over the list view threshold;
-   * 'all' lists every folder of every library (instant estimates and the
-   * standard scan).
-   */
-  folderDetail?: 'biggest' | 'all';
   /** Test hook: overrides parts of the speed profile (for example minGapMs: 0). */
   profileOverride?: Partial<ISpeedProfile>;
 }
@@ -171,14 +164,7 @@ function folderBudget(itemCount: number): number {
 }
 /** "List every folder": at most this many listings per library (folders with no subfolders cost none). */
 const ALL_FOLDERS_BUDGET = 3000;
-/**
- * Standard scans and instant estimates: folder listings per library, biggest
- * folders first, at any depth. Kept small so results come in minutes; "List
- * every folder" lists the rest.
- */
-const STANDARD_FOLDERS_BUDGET = 25;
-
-type FolderMode = 'biggest' | 'standard' | 'every';
+type FolderMode = 'biggest' | 'every';
 /** The standard scan reads libraries up to this size file by file (one request: exact and as cheap as an estimate). */
 export const EXACT_READ_MAX_ITEMS = 5000;
 
@@ -659,7 +645,7 @@ export class StorageScanService {
       library,
       mode === 'biggest'
         ? { maxRequests: folderBudget(library.itemCount), all: false, onProgress: onFound }
-        : { maxRequests: mode === 'every' ? ALL_FOLDERS_BUDGET : STANDARD_FOLDERS_BUDGET, all: true, onProgress: onFound }
+        : { maxRequests: ALL_FOLDERS_BUDGET, all: true, onProgress: onFound }
     );
     library.folders = folders;
     library.foldersNote = note;
@@ -977,10 +963,12 @@ export class StorageScanService {
         this.throwIfCancelled();
         progress.currentItem = library.url;
         onProgress({ ...progress });
-        library.metrics = (await this.getStorageMetrics(library.webUrl, library.id)) || library.metrics;
-        const allFolders = options.folderDetail === 'all';
-        if (!library.folders && (allFolders ? library.itemCount > 0 : library.itemCount >= FOLDER_WALK_MIN_ITEMS)) {
-          await this.addFolders(library, allFolders ? 'standard' : 'biggest');
+        // Listing the site already asked for these (map and standard scan): no need to ask twice.
+        if (!library.metrics) {
+          library.metrics = await this.getStorageMetrics(library.webUrl, library.id);
+        }
+        if (!library.folders && library.itemCount >= FOLDER_WALK_MIN_ITEMS) {
+          await this.addFolders(library, 'biggest');
         }
         if (!library.readState && this.measureAsWhole(library, library.metrics, scanStart, options.quickAfterMonths)) {
           progress.itemsRead += library.itemCount;
@@ -1511,10 +1499,12 @@ export class StorageScanService {
     // If search rejects the lean response format (406), it is asked with SharePoint's default one from then on.
     let lean = true;
     const get = async <T>(url: string): Promise<T> => {
+      // Several queries are in flight at once: each one falls back on its own 406, whoever noticed first.
+      const sentLean = lean;
       try {
-        return await this.getJson<T>(url, 0, lean);
+        return await this.getJson<T>(url, 0, sentLean);
       } catch (err) {
-        if (!lean || !(err instanceof HttpError) || err.status !== 406) {
+        if (!sentLean || !(err instanceof HttpError) || err.status !== 406) {
           throw err;
         }
         lean = false;
@@ -1528,17 +1518,18 @@ export class StorageScanService {
         this.throwIfCancelled();
         progress.currentItem = format2(lib.title, 'asking SharePoint search');
         emit(progress);
-        lib.metrics = (await this.getStorageMetrics(lib.webUrl, lib.id)) || lib.metrics;
+        if (!lib.metrics) {
+          lib.metrics = await this.getStorageMetrics(lib.webUrl, lib.id);
+        }
         // The estimate first, so the figures people wait for are not held up by folders.
         lib.estimate = await estimateFromSearch(get, lib, new Date());
         if (lib.estimate.error) {
           console.warn(`[Storage Pulse] No search estimate for "${lib.title}": ${lib.estimate.error}`);
         }
-        const biggestOnly = options.folderDetail === 'biggest';
-        if (biggestOnly ? lib.itemCount >= FOLDER_WALK_MIN_ITEMS : lib.itemCount > 0) {
+        if (lib.itemCount >= FOLDER_WALK_MIN_ITEMS && !lib.folders) {
           progress.currentItem = format2(lib.title, 'listing the biggest folders');
           emit(progress);
-          await this.addFolders(lib, biggestOnly ? 'biggest' : 'standard');
+          await this.addFolders(lib, 'biggest');
         }
         progress.librariesDone++;
         progress.filesRead += lib.estimate.files;
@@ -1550,7 +1541,10 @@ export class StorageScanService {
           saving = true;
           const snapshot = JSON.parse(JSON.stringify(copy)) as IScanResult;
           const total = snapshot.libraries.length;
-          snapshot.partial = { librariesDone: snapshot.libraries.filter((l) => !l.unscanned || l.estimate).length, librariesTotal: total };
+          snapshot.partial = {
+            librariesDone: snapshot.libraries.filter((l) => !l.pending && (!l.unscanned || l.estimate)).length,
+            librariesTotal: total
+          };
           snapshot.scanCompletedAt = new Date().toISOString();
           Promise.resolve()
             .then(() => onCheckpoint(snapshot))
@@ -1630,7 +1624,7 @@ export class StorageScanService {
     onProgress: (p: IScanProgress) => void,
     onCheckpoint?: (snapshot: IScanResult) => Promise<void> | void
   ): Promise<IScanResult> {
-    const standard: IScanOptions = { ...options, quickAfterMonths: undefined, folderDetail: 'all' };
+    const standard: IScanOptions = { ...options, quickAfterMonths: undefined };
     const map = await this.mapSite(standard, undefined, onProgress);
     map.scanKind = 'standard';
     for (const lib of map.libraries) {
@@ -1653,15 +1647,16 @@ export class StorageScanService {
     onProgress: (p: IScanProgress) => void,
     onCheckpoint?: (snapshot: IScanResult) => Promise<void> | void
   ): Promise<IScanResult> {
-    const standard: IScanOptions = { ...options, quickAfterMonths: undefined, folderDetail: 'all' };
+    const standard: IScanOptions = { ...options, quickAfterMonths: undefined };
     let result: IScanResult = { ...previous, scanKind: 'standard' };
-    if (result.libraries.some((l) => l.pending)) {
-      result = await this.resume(result, standard, onProgress, onCheckpoint);
-    }
+    // Large libraries first: their instant estimates are what people are waiting for.
     // Libraries estimated before a pause are not asked again.
     const rest = result.libraries.filter((l) => l.unscanned && !l.estimate).map(libraryKey);
     if (rest.length > 0) {
       result = await this.estimateSelected(result, rest, standard, onProgress, onCheckpoint);
+    }
+    if (result.libraries.some((l) => l.pending)) {
+      result = await this.resume(result, standard, onProgress, onCheckpoint);
     }
     return { ...result, scanKind: 'standard', partial: undefined, scanCompletedAt: new Date().toISOString() };
   }
