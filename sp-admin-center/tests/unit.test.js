@@ -2248,6 +2248,119 @@ test('sites: a search that rejects the DocId query falls back to startrow paging
   assert.ok(/querytext='contentclass:STS_Site'/.test(queries[1]) && /startrow|sortlist='LastModifiedTime/.test(queries[1]), queries[1]);
 });
 
+// ---------------------------------------------------------------- site collection admins (bulk)
+const SAB = src('services/SiteAdminBulk');
+
+function adminTenant() {
+  const calls = [];
+  const posts = [];
+  const L = (upn) => 'i:0#.f|membership|' + upn;
+  const sites = {
+    '/sites/a': { admins: [{ Id: 1, LoginName: L('me@contoso.com') }, { Id: 2, LoginName: L('bob@contoso.com') }], meAdmin: true },
+    '/sites/b': { admins: [{ Id: 7, LoginName: L('carol@contoso.com') }], meAdmin: false },
+    '/sites/c': { admins: [{ Id: 1, LoginName: L('me@contoso.com') }], meAdmin: true }
+  };
+  const c = make(async (m, url, cfg, o) => {
+    const u = decodeURIComponent(url);
+    const path = u.replace(ORIGIN, '').split('/_api/')[0];
+    calls.push(m + ' ' + u.replace(ORIGIN, ''));
+    if (/\/sites\/locked\//.test(u)) return json({ error: { message: { value: 'Access denied.' } } }, 403);
+    if (/\/sites\/down\//.test(u)) throw new TypeError('Failed to fetch');
+    const s = sites[path];
+    if (m === 'GET' && /siteusers\?\$filter=IsSiteAdmin eq true/.test(u)) return json({ value: s.admins });
+    if (m === 'GET' && /web\/currentuser/.test(u)) return json({ Id: 1, LoginName: L('me@contoso.com'), IsSiteAdmin: s.meAdmin });
+    if (m === 'POST' && /web\/ensureuser/.test(u)) {
+      const logon = JSON.parse(o.body).logonName;
+      posts.push(path + ' ensure ' + logon);
+      if (/nobody/.test(logon)) return json({ error: { message: { value: 'The specified user i:0#.f|membership|nobody@contoso.com could not be found.' } } }, 500);
+      return json({ Id: 40, LoginName: logon, Title: 'x' });
+    }
+    if (m === 'POST' && /siteusers\/getbyid\((\d+)\)/.test(u)) {
+      posts.push(path + ' set ' + /getbyid\((\d+)\)/.exec(u)[1] + ' ' + JSON.parse(o.body).IsSiteAdmin + ' ' + o.headers['X-HTTP-Method']);
+      return json(undefined, 204);
+    }
+    return json({ error: { message: { value: 'no route ' + u } } }, 404);
+  });
+  return { calls, posts, bulk: new SAB.SiteAdminBulk(c, L('me@contoso.com')) };
+}
+
+test('site admins: accounts, URLs and the PowerShell script', () => {
+  assert.strictEqual(SAB.upnOf('i:0#.f|membership|Ann@Contoso.com'), 'ann@contoso.com');
+  assert.ok(SAB.sameAccount('i:0#.f|membership|ann@contoso.com', 'ANN@contoso.com'));
+  assert.ok(!SAB.sameAccount('i:0#.f|membership|ann@contoso.com', 'anne@contoso.com'));
+  assert.deepStrictEqual(SAB.toAccount('Ann@Contoso.com'), { login: 'i:0#.f|membership|ann@contoso.com', upn: 'ann@contoso.com', label: 'ann@contoso.com' });
+  const urls = SAB.parseSiteUrls(`${ORIGIN}/sites/Finance/Shared%20Documents/x.docx\n/sites/hr\n${ORIGIN}/sites/finance;https://fabrikam.sharepoint.com/sites/x, ${ORIGIN}/teams/t1/`, ORIGIN);
+  assert.deepStrictEqual(urls.map((u) => u.url), [ORIGIN + '/sites/Finance', ORIGIN + '/sites/hr', ORIGIN + '/teams/t1'], 'site roots, same tenant, no duplicates');
+  const ps = SAB.powerShellFor([
+    { siteUrl: ORIGIN + "/sites/o'brien", siteTitle: 'x', account: 'a', upn: 'ann@contoso.com', before: 'Not admin', outcome: '', changed: false, blocked: true, error: false },
+    { siteUrl: ORIGIN + '/sites/ok', siteTitle: 'x', account: 'a', upn: 'ann@contoso.com', before: 'Admin', outcome: '', changed: false, blocked: false, error: false }
+  ], 'add', ORIGIN);
+  assert.ok(ps.includes("Connect-SPOService -Url 'https://contoso-admin.sharepoint.com'"));
+  assert.ok(ps.includes("@('https://contoso.sharepoint.com/sites/o''brien', 'ann@contoso.com')"), 'quotes escaped');
+  assert.ok(!ps.includes('/sites/ok'), 'only the sites that need it');
+  assert.ok(ps.includes('-IsSiteCollectionAdmin $true'));
+  assert.ok(SAB.powerShellFor([], 'remove', ORIGIN).includes('-IsSiteCollectionAdmin $false'));
+});
+
+test('site admins: add on a site where I am admin; already-admin and unknown accounts are reported', async () => {
+  const { calls, posts, bulk } = adminTenant();
+  const accts = ['ann@contoso.com', 'bob@contoso.com', 'nobody@contoso.com'].map((x) => SAB.toAccount(x));
+  const rows = await bulk.processSite({ url: ORIGIN + '/sites/a', title: 'A' }, accts, 'add', true);
+  assert.deepStrictEqual(rows.map((r) => [r.upn, r.before, r.outcome, r.changed, r.error]), [
+    ['ann@contoso.com', 'Not admin', 'Added', true, false],
+    ['bob@contoso.com', 'Admin', 'Already a site collection admin', false, false],
+    ['nobody@contoso.com', 'Not admin', 'Not changed: account not found', false, true]
+  ]);
+  assert.deepStrictEqual(posts, ['/sites/a ensure i:0#.f|membership|ann@contoso.com', '/sites/a set 40 true MERGE', '/sites/a ensure i:0#.f|membership|nobody@contoso.com']);
+  assert.strictEqual(calls.filter((x) => /^GET/.test(x)).length, 1, 'one read: I am in the admins list');
+});
+
+test('site admins: removal never leaves a site without an admin and handles me last', async () => {
+  const { posts, bulk } = adminTenant();
+  const accts = ['me@contoso.com', 'bob@contoso.com'].map((x) => SAB.toAccount(x));
+  const rows = await bulk.processSite({ url: ORIGIN + '/sites/a', title: 'A' }, accts, 'remove', true);
+  assert.deepStrictEqual(rows.map((r) => [r.upn, r.outcome]), [['me@contoso.com', 'Skipped: it is the only site collection admin'], ['bob@contoso.com', 'Removed']], 'rows in the order given; bob removed first');
+  assert.deepStrictEqual(posts, ['/sites/a set 2 false MERGE']);
+  posts.length = 0;
+  const two = await bulk.processSite({ url: ORIGIN + '/sites/a', title: 'A' }, [SAB.toAccount('me@contoso.com')], 'remove', true);
+  assert.strictEqual(two[0].outcome, 'Removed (you are no longer a site collection admin here)');
+  const none = await bulk.processSite({ url: ORIGIN + '/sites/c', title: 'C' }, [SAB.toAccount('carol@contoso.com')], 'remove', true);
+  assert.strictEqual(none[0].outcome, 'Not a site collection admin');
+});
+
+test('site admins: preview changes nothing; sites where I am not admin or cannot open are left for PowerShell', async () => {
+  const { calls, posts, bulk } = adminTenant();
+  const prev = await bulk.processSite({ url: ORIGIN + '/sites/a', title: 'A' }, [SAB.toAccount('ann@contoso.com'), SAB.toAccount('bob@contoso.com')], 'remove', false);
+  assert.deepStrictEqual(prev.map((r) => r.outcome), ['Not a site collection admin', 'Would be removed']);
+  assert.deepStrictEqual(posts, [], 'no writes in a preview');
+  const b = await bulk.processSite({ url: ORIGIN + '/sites/b', title: 'B' }, [SAB.toAccount('ann@contoso.com'), SAB.toAccount('carol@contoso.com')], 'add', true);
+  assert.deepStrictEqual(b.map((r) => [r.outcome.substring(0, 12), r.blocked]), [['Not changed:', true], ['Already a si', false]]);
+  assert.ok(calls.some((x) => /web\/currentuser/.test(x)), 'checks my own rights when I am not in the list');
+  assert.deepStrictEqual(posts, []);
+  const locked = await bulk.processSite({ url: ORIGIN + '/sites/locked', title: 'L' }, [SAB.toAccount('ann@contoso.com')], 'add', true);
+  assert.deepStrictEqual([locked[0].outcome, locked[0].blocked, locked[0].before], ['Not changed: you cannot open this site', true, 'Unknown']);
+  await assert.rejects(() => bulk.processSite({ url: ORIGIN + '/sites/down', title: 'D' }, [SAB.toAccount('ann@contoso.com')], 'add', true), /Failed to fetch/, 'connection problems are thrown so the run can pause');
+});
+
+test('site admins: the job saves and resumes like the access report', () => {
+  const store = {};
+  global.window = global.window || {};
+  const had = global.window.localStorage;
+  global.window.localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };
+  try {
+    const sites = [{ url: 'u0', title: 't0' }, { url: 'u1', title: 't1' }, { url: 'u2', title: 't2' }];
+    const job = { v: 1, id: 'x', action: 'add', apply: true, accounts: [SAB.toAccount('ann@contoso.com')], speed: 'gentle', next: 2, pending: [0], rows: [], failed: [], started: 1, saved: 1, finished: false, total: 3 };
+    assert.ok(SAB.saveAdminJob(job, sites));
+    const back = SAB.loadAdminJob();
+    assert.deepStrictEqual(SAB.remainingAdmin(back.job), [0, 2]);
+    assert.strictEqual(store['spAdminCenter.accessScan.job.v1'], undefined, 'separate from the access report');
+    SAB.clearAdminJob();
+    assert.strictEqual(SAB.loadAdminJob(), undefined);
+  } finally {
+    global.window.localStorage = had;
+  }
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   let failed = 0;

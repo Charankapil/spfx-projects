@@ -44,6 +44,7 @@ import { PeopleView } from './views/PeopleView';
 import { RecycleView } from './views/RecycleView';
 import { SettingsView } from './views/SettingsView';
 import { SitesView } from './views/SitesView';
+import { SiteAdminsBulkView } from './views/SiteAdminsBulkView';
 import { SubsitesView } from './views/SubsitesView';
 import { SitesGroupsView } from './views/SitesGroupsView';
 import { TenantDashboardView } from './views/TenantDashboardView';
@@ -91,6 +92,7 @@ const NAV: INavEntry[] = [
       { key: 'sites', text: 'All sites' },
       { key: 'sitegroups', text: 'Owners & members' },
       { key: 'orphaned', text: 'Orphaned sites' },
+      { key: 'siteadmins', text: 'Site admins (bulk)' },
       { key: 'create', text: 'Create site' }
     ]
   },
@@ -283,6 +285,8 @@ export const AdminCenter: React.FC<IAdminCenterProps> = ({ client, graphClient, 
         return <HealthView />;
       case 'subsites':
         return <SubsitesView />;
+      case 'siteadmins':
+        return <SiteAdminsBulkView />;
       case 'orphaned':
         return <OrphanedSitesView />;
       case 'm365review':

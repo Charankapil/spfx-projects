@@ -191,6 +191,7 @@ export type ViewKey =
   | 'm365groups'
   | 'sitegroups'
   | 'orphaned'
+  | 'siteadmins'
   | 'm365review'
   | 'm365activity'
   | 'teamsusage'
