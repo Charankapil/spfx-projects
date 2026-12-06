@@ -136,7 +136,7 @@ export class AccessScanner {
       return ((d && (d.GetUserEffectivePermissions || d.value)) || d) as { Low?: unknown; High?: unknown };
     };
     const rows: IAccessRow[] = [];
-    const siteLevel = level(eff(await this.client.get(`${web}/_api/web/getusereffectivepermissions(${at})`, { cacheTtlMs: 0 })));
+    const siteLevel = level(eff(await this.client.get(`${web}/_api/web/getusereffectivepermissions(@v)?${at}`, { cacheTtlMs: 0 })));
     if (siteLevel !== NO_ACCESS) {
       rows.push({ siteUrl: web, siteTitle: site.title, object: 'Site', title: site.title, url: web, level: siteLevel, how: 'Effective permission', unique: false });
     }
@@ -151,7 +151,7 @@ export class AccessScanner {
         }
         continue;
       }
-      const lv = level(eff(await this.client.get(`${web}/_api/web/lists(guid'${l.Id}')/getusereffectivepermissions(${at})`, { cacheTtlMs: 0 })));
+      const lv = level(eff(await this.client.get(`${web}/_api/web/lists(guid'${l.Id}')/getusereffectivepermissions(@v)?${at}`, { cacheTtlMs: 0 })));
       if (lv !== NO_ACCESS) {
         rows.push({ siteUrl: web, siteTitle: site.title, object: 'Library', title: String(l.Title), url: this.libUrl(l), level: lv, how: 'Effective permission (own permissions)', unique: true });
       }

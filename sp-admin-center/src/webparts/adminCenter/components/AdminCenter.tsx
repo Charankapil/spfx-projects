@@ -24,6 +24,7 @@ import { Logo } from './shared/ui';
 import { AdminContext, IAdminContext, IConfirmOptions } from './shared/context';
 import { ActivityView } from './views/ActivityView';
 import { AccessReportView } from './views/AccessReportView';
+import { PermissionMatrixView } from './views/PermissionMatrixView';
 import { ApiAccessView } from './views/ApiAccessView';
 import { InactiveGroupsView, TeamsUsageView } from './views/ActivityReportsView';
 import { CompareGroupsView } from './views/CompareGroupsView';
@@ -113,6 +114,7 @@ const NAV: INavEntry[] = [
       { key: 'm365groups', text: 'Microsoft 365 group' },
       { key: 'grant', text: 'Grant access by URL' },
       { key: 'accessreport', text: 'Access report' },
+      { key: 'matrix', text: 'Permission matrix' },
       { key: 'guests', text: 'Guest users' }
     ]
   },
@@ -303,6 +305,8 @@ export const AdminCenter: React.FC<IAdminCenterProps> = ({ client, graphClient, 
         return <CompareGroupsView />;
       case 'accessreport':
         return <AccessReportView />;
+      case 'matrix':
+        return <PermissionMatrixView />;
       case 'grant':
         return <GrantAccessView />;
       case 'create':

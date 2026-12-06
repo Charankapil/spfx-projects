@@ -2177,7 +2177,7 @@ test('access report: a person gets the site, inherited libraries and libraries w
   const { calls, scanner } = accessTenant();
   const ann = await scanner.scanSite({ url: ORIGIN + '/sites/a', title: 'A' }, { kind: 'user', key: 'ann@contoso.com', label: 'Ann' }, true);
   assert.deepStrictEqual(ann.map((r) => [r.object, r.title, r.level, r.unique]), [['Site', 'A', 'Read', false], ['Library', 'Documents', 'Read', false]], 'system libraries and lists are left out; no access to Contracts');
-  assert.ok(calls.some((x) => /getusereffectivepermissions\(@v\)\?@v='i:0#\.f\|membership\|ann@contoso\.com'/.test(x) || /getusereffectivepermissions\(@v='i:0#\.f\|membership\|ann@contoso\.com'\)/.test(x)), calls[0]);
+  assert.ok(calls.some((x) => /getusereffectivepermissions\(@v\)\?@v='i:0#\.f\|membership\|ann@contoso\.com'$/.test(x)), calls[0]);
   assert.strictEqual(calls.length, 3, 'site + lists + one library with own permissions');
   calls.length = 0;
   const bob = await scanner.scanSite({ url: ORIGIN + '/sites/a', title: 'A' }, { kind: 'user', key: 'bob@contoso.com', label: 'Bob' }, true);
@@ -2359,6 +2359,171 @@ test('site admins: the job saves and resumes like the access report', () => {
   } finally {
     global.window.localStorage = had;
   }
+});
+
+// ---------------------------------------------------------------- permission matrix
+const PM = src('services/PermissionMatrix');
+
+function matrixTenant() {
+  const calls = [];
+  const L = (upn) => 'i:0#.f|membership|' + upn;
+  const role = (name, kind) => ({ results: [{ Name: name, RoleTypeKind: kind || 0 }] });
+  const ra = (member, name, kind) => ({ PrincipalId: member.Id, Member: member, RoleDefinitionBindings: role(name, kind) });
+  const OWN = { Id: 3, Title: 'M Owners', PrincipalType: 8, LoginName: 'M Owners' };
+  const MEM = { Id: 4, Title: 'M Members', PrincipalType: 8, LoginName: 'M Members' };
+  const SG = { Id: 20, Title: 'SG', PrincipalType: 4, LoginName: 'c:0t.c|tenant|11111111-1111-1111-1111-111111111111' };
+  const ALL = { Id: 21, Title: 'Everyone except external users', PrincipalType: 4, LoginName: 'c:0-.f|rolemanager|spo-grid-all-users/abc' };
+  const BOB = { Id: 30, Title: 'Bob', PrincipalType: 1, LoginName: L('bob@contoso.com') };
+  const ANN = { Id: 31, Title: 'Ann', PrincipalType: 1, LoginName: L('ann@contoso.com') };
+  const D = '/sites/m/Shared Documents';
+  const routes = [
+    [/\/sites\/m\/_api\/web\/siteusers\?\$filter=IsSiteAdmin/, () => ({ value: [{ LoginName: L('me@contoso.com') }] })],
+    [/\/sites\/m\/_api\/web\/sitegroups\/getbyid\(3\)\/users/, () => ({ value: [{ LoginName: L('owner@contoso.com') }] })],
+    [/\/sites\/m\/_api\/web\/sitegroups\/getbyid\(4\)\/users/, () => ({ value: [{ LoginName: L('ann@contoso.com') }, { LoginName: 'c:0o.c|federateddirectoryclaimprovider|22222222-2222-2222-2222-222222222222' }] })],
+    [/\/sites\/m\/_api\/web\?\$select/, () => ({ Title: 'M', Url: ORIGIN + '/sites/m', ServerRelativeUrl: '/sites/m', HasUniqueRoleAssignments: true })],
+    [/\/sites\/m\/_api\/web\/roleassignments/, () => ({ value: [ra(OWN, 'Full Control'), ra(MEM, 'Edit'), ra(SG, 'Read'), ra(ANN, 'Limited Access', 1)] })],
+    [/\/sites\/m\/_api\/web\/lists\?/, () => ({ value: [
+      { Id: 'd', Title: 'Documents', BaseType: 1, ItemCount: 5, HasUniqueRoleAssignments: false, RootFolder: { ServerRelativeUrl: D } },
+      { Id: 'h', Title: 'HR', BaseType: 1, ItemCount: 0, HasUniqueRoleAssignments: true, RootFolder: { ServerRelativeUrl: '/sites/m/HR' } },
+      { Id: 't', Title: 'Tasks', BaseType: 0, ItemCount: 1, HasUniqueRoleAssignments: false, RootFolder: { ServerRelativeUrl: '/sites/m/Lists/Tasks' } },
+      { Id: 's', Title: 'Sys', BaseType: 0, ItemCount: 1, IsSystemList: true, RootFolder: { ServerRelativeUrl: '/sites/m/Sys' } }
+    ] })],
+    [/lists\(guid'h'\)\/roleassignments/, () => ({ value: [ra(SG, 'Contribute'), ra(ANN, 'Limited Access', 1)] })],
+    [/lists\(guid'd'\)\/items\?.*skiptoken/, () => ({ value: [
+      { Id: 5, FileRef: D + '/Secret', FileLeafRef: 'Secret', FSObjType: 1, HasUniqueRoleAssignments: true },
+      { Id: 6, FileRef: D + '/Secret/x.docx', FileLeafRef: 'x.docx', FSObjType: 0, HasUniqueRoleAssignments: true }
+    ] })],
+    [/lists\(guid'd'\)\/items\?/, () => ({ value: [
+      { Id: 1, FileRef: D + '/a.docx', FileLeafRef: 'a.docx', FSObjType: 0, HasUniqueRoleAssignments: false },
+      { Id: 3, FileRef: D + '/Secret/plan.docx', FileLeafRef: 'plan.docx', FSObjType: 0, HasUniqueRoleAssignments: false }
+    ], 'odata.nextLink': ORIGIN + "/sites/m/_api/web/lists(guid'd')/items?%24skiptoken=Paged%3dTRUE%26p_ID%3d3&$top=5000" })],
+    [/lists\(guid'd'\)\/items\(5\)\/roleassignments/, () => ({ value: [ra(BOB, 'Full Control')] })],
+    [/lists\(guid'd'\)\/items\(6\)\/roleassignments/, () => ({ value: [ra(ALL, 'Read')] })],
+    [/lists\(guid'd'\)\/items\(5\)\/getusereffectivepermissions/, () => ({ Low: 4294967295, High: 2147483647 })],
+    [/lists\(guid'd'\)\/items\(6\)\/getusereffectivepermissions/, () => ({ Low: 0, High: 0 })],
+    [/lists\(guid'h'\)\/getusereffectivepermissions/, () => ({ Low: 0, High: 0 })],
+    [/\/sites\/m\/_api\/web\/getusereffectivepermissions/, () => ({ Low: 0, High: 0 })],
+    [/lists\(guid't'\)\/items\?/, () => ({ value: [{ Id: 1, Title: 'Fix it', FileRef: '/sites/m/Lists/Tasks/1_.000', FileLeafRef: '1_.000', FSObjType: 0, HasUniqueRoleAssignments: false }] })],
+    [/\/sites\/m\/_api\/web\/webs/, () => ({ value: [
+      { Title: 'Sub', Url: ORIGIN + '/sites/m/sub', ServerRelativeUrl: '/sites/m/sub', HasUniqueRoleAssignments: false },
+      { Title: 'Sub2', Url: ORIGIN + '/sites/m/sub2', ServerRelativeUrl: '/sites/m/sub2', HasUniqueRoleAssignments: true }
+    ] })],
+    [/\/sites\/m\/sub2\/_api\/web\/roleassignments/, () => ({ value: [ra(ANN, 'Read')] })],
+    [/\/sites\/m\/sub2\/_api\/web\/getusereffectivepermissions/, () => ({ Low: 0, High: 0 })],
+    [/\/sites\/m\/sub2?\/_api\/web\/lists\?/, () => ({ value: [] })],
+    [/\/sites\/m\/sub2?\/_api\/web\/webs/, () => ({ value: [] })]
+  ];
+  const c = make(async (m, url) => {
+    const u = decodeURIComponent(url);
+    calls.push(u.replace(ORIGIN, ''));
+    if (/\/sites\/locked\//.test(u)) return json({ error: { message: { value: 'Access denied.' } } }, 403);
+    // Most specific sub-site routes first.
+    const sub = routes.filter(([re]) => /\/sites\/m\/sub/.test(re.source)).concat(routes.filter(([re]) => !/\/sites\/m\/sub/.test(re.source)));
+    for (const [re, fn] of sub) {
+      if (re.test(u)) return json(fn());
+    }
+    return json({ error: { message: { value: 'no route ' + u } } }, 404);
+  });
+  return { calls, scanner: new PM.PermissionMatrixScanner(c) };
+}
+
+const P_ANN = { kind: 'user', key: 'ann@contoso.com', label: 'Ann', groups: { '22222222-2222-2222-2222-222222222222': 'Team' } };
+const P_BOB = { kind: 'user', key: 'bob@contoso.com', label: 'Bob', groups: { '11111111-1111-1111-1111-111111111111': 'SG' } };
+const P_SG = { kind: 'security', key: '11111111-1111-1111-1111-111111111111', label: 'SG (security group)', groups: {} };
+const P_GUEST = { kind: 'user', key: 'carol_x.com#ext#@contoso.onmicrosoft.com', label: 'Carol', groups: {}, external: true };
+const P_ME = { kind: 'user', key: 'me@contoso.com', label: 'Me', groups: {} };
+
+test('permission matrix: claims, groups, Everyone and guests', () => {
+  assert.strictEqual(PM.claimMatch('i:0#.f|membership|Ann@contoso.com', P_ANN), 'Direct');
+  assert.strictEqual(PM.claimMatch('c:0o.c|federateddirectoryclaimprovider|22222222-2222-2222-2222-222222222222', P_ANN), 'Via group Team');
+  assert.strictEqual(PM.claimMatch('c:0o.c|federateddirectoryclaimprovider|22222222-2222-2222-2222-222222222222_o', P_ANN), undefined, 'members are not owners');
+  assert.strictEqual(PM.claimMatch('c:0o.c|federateddirectoryclaimprovider|22222222-2222-2222-2222-222222222222_o', Object.assign({}, P_ANN, { owns: { '22222222-2222-2222-2222-222222222222': 'Team' } })), 'Owner of Team');
+  assert.strictEqual(PM.claimMatch('c:0t.c|tenant|11111111-1111-1111-1111-111111111111', P_SG), 'Direct');
+  assert.strictEqual(PM.claimMatch('c:0(.s|true', P_GUEST), 'Everyone');
+  assert.strictEqual(PM.claimMatch('c:0-.f|rolemanager|spo-grid-all-users/abc', P_GUEST), undefined, 'guests are external');
+  assert.strictEqual(PM.claimMatch('c:0-.f|rolemanager|spo-grid-all-users/abc', P_BOB), 'Everyone except external users');
+  assert.strictEqual(PM.claimMatch('c:0-.f|rolemanager|spo-grid-all-users/abc', P_SG), undefined, 'a group is not "everyone"');
+  assert.strictEqual(PM.claimMatch('i:0#.f|membership|bob@contoso.com', P_SG), undefined);
+});
+
+test('permission matrix: a whole site down to files, with how', async () => {
+  const { scanner, calls } = matrixTenant();
+  const ps = [P_ANN, P_BOB, P_SG, P_GUEST, P_ME];
+  const { rows, notes } = await scanner.scanSite({ url: ORIGIN + '/sites/m/', title: 'M' }, ps, { subsites: true, lists: true, depth: 'unique', noAccessRows: false }, () => false);
+  assert.deepStrictEqual(notes, []);
+  const by = (name) => rows.filter((r) => r.name === name)[0];
+  const cell = (name, i) => (by(name) ? by(name).cells[i] : 'missing');
+  // Site: Ann through the Members group, Bob and SG through SG, me as site collection admin; Limited Access ignored.
+  assert.deepStrictEqual(cell('M', 0), { l: 'Edit', h: 'SharePoint group M Members' });
+  assert.deepStrictEqual(cell('M', 1), { l: 'Read', h: 'Via group SG' });
+  assert.deepStrictEqual(cell('M', 2), { l: 'Read', h: 'Direct' });
+  assert.strictEqual(cell('M', 3), null);
+  assert.deepStrictEqual(cell('M', 4), { l: 'Full Control', h: 'Site collection admin' });
+  // HR has its own permissions: Ann only has Limited Access there = no access.
+  assert.strictEqual(cell('HR', 0), null);
+  assert.deepStrictEqual(cell('HR', 2), { l: 'Contribute', h: 'Direct' });
+  assert.ok(by('HR').unique);
+  // Inheriting library and list take the site's answer; system lists are left out.
+  assert.deepStrictEqual(cell('Documents', 0), cell('M', 0));
+  assert.ok(by('Tasks') && by('Tasks').type === 'List');
+  assert.ok(!by('Sys'));
+  // Only objects with their own permissions (folder came after its file in id order: page 2).
+  const files = rows.filter((r) => ['Folder', 'File', 'Item'].indexOf(r.type) >= 0).map((r) => r.type + ' ' + r.name);
+  assert.deepStrictEqual(files, ['Folder Shared Documents/Secret', 'File Shared Documents/Secret/x.docx']);
+  assert.deepStrictEqual(cell('Shared Documents/Secret', 1), { l: 'Full Control', h: 'Direct' });
+  assert.strictEqual(cell('Shared Documents/Secret', 0), null);
+  assert.deepStrictEqual(cell('Shared Documents/Secret/x.docx', 1), { l: 'Read', h: 'Everyone except external users' });
+  assert.strictEqual(cell('Shared Documents/Secret/x.docx', 3), null, 'guest');
+  assert.strictEqual(by('Shared Documents/Secret').url, ORIGIN + '/sites/m/Shared Documents/Secret');
+  // Subsites: inherited one copies the site; the unique one is read.
+  assert.deepStrictEqual(cell('Sub', 0), cell('M', 0));
+  assert.strictEqual(by('Sub').type, 'Subsite');
+  assert.deepStrictEqual(cell('Sub2', 0), { l: 'Read', h: 'Direct' });
+  // One role-assignment request per object with its own permissions; group members once each.
+  assert.strictEqual(calls.filter((u) => /roleassignments/.test(u)).length, 5);
+  assert.strictEqual(calls.filter((u) => /sitegroups/.test(u)).length, 2);
+  assert.strictEqual(calls.filter((u) => /lists\(guid'h'\)\/items/.test(u)).length, 0, 'empty list not read');
+});
+
+test('permission matrix: every item (inherited from the nearest folder), lists only, no-access rows', async () => {
+  const all = await matrixTenant().scanner.scanSite({ url: ORIGIN + '/sites/m', title: 'M' }, [P_BOB, P_ANN], { subsites: false, lists: true, depth: 'all', noAccessRows: false }, () => false);
+  const by = (name) => all.rows.filter((r) => r.name === name)[0];
+  assert.deepStrictEqual(by('Shared Documents/Secret/plan.docx').cells[0], { l: 'Full Control', h: 'Direct' }, 'inherits from the unique folder');
+  assert.ok(!by('Shared Documents/Secret/plan.docx').unique);
+  assert.deepStrictEqual(by('Shared Documents/a.docx').cells[0], { l: 'Read', h: 'Via group SG' }, 'inherits from the library');
+  assert.strictEqual(by('Tasks/Fix it').type, 'Item');
+  assert.strictEqual(by('Tasks/Fix it').url, ORIGIN + '/sites/m/Lists/Tasks/DispForm.aspx?ID=1');
+  assert.ok(!all.rows.some((r) => r.type === 'Subsite'));
+  const shallow = await matrixTenant().scanner.scanSite({ url: ORIGIN + '/sites/m', title: 'M' }, [P_GUEST], { subsites: false, lists: false, depth: 'lists', noAccessRows: true }, () => false);
+  assert.deepStrictEqual(shallow.rows.map((r) => r.type + ' ' + r.name + ' ' + (r.cells[0] ? 'yes' : 'no')), ['Site M no', 'Library Documents no', 'Library HR no']);
+  const none = await matrixTenant().scanner.scanSite({ url: ORIGIN + '/sites/m', title: 'M' }, [P_GUEST], { subsites: true, lists: true, depth: 'all', noAccessRows: false }, () => false);
+  assert.deepStrictEqual(none.rows, []);
+});
+
+test('permission matrix: effective-permission fallback, stop, and errors', async () => {
+  const dave = { kind: 'user', key: 'bob@contoso.com', label: 'Bob (effective)' };
+  const t = matrixTenant();
+  const r = await t.scanner.scanSite({ url: ORIGIN + '/sites/m', title: 'M' }, [dave], { subsites: false, lists: false, depth: 'unique', noAccessRows: false }, () => false);
+  assert.deepStrictEqual(r.rows.map((x) => x.name + ' ' + x.cells[0].l + ' ' + x.cells[0].h), ['Shared Documents/Secret Full control Effective permission']);
+  assert.ok(t.calls.some((u) => /items\(5\)\/getusereffectivepermissions\(@v\)\?@v='i:0#.f\|membership\|bob@contoso.com'/.test(u)));
+  let n = 0;
+  await assert.rejects(() => matrixTenant().scanner.scanSite({ url: ORIGIN + '/sites/m', title: 'M' }, [P_BOB], { subsites: true, lists: true, depth: 'all', noAccessRows: false }, () => ++n > 3), (e) => e instanceof CancelledError);
+  await assert.rejects(() => matrixTenant().scanner.scanSite({ url: ORIGIN + '/sites/locked', title: 'L' }, [P_BOB], { subsites: true, lists: true, depth: 'all', noAccessRows: false }, () => false), (e) => /cannot open/.test(PM.matrixError(e)));
+});
+
+test('permission matrix: CSV exports', () => {
+  const rows = [
+    { site: 's', web: 's', type: 'Site', name: 'S', url: 's', unique: true, cells: [{ l: 'Read', h: 'Direct' }, null] },
+    { site: 's', web: 's', type: 'File', name: 'D/f.docx', url: 's/D/f.docx', unique: false, cells: [null, { l: 'Edit', h: 'Via group X' }] }
+  ];
+  const ps = [{ label: 'Ann' }, { label: 'SG' }];
+  const m = PM.matrixCsv(ps, rows);
+  assert.deepStrictEqual(m.headers, ['Site collection', 'Site', 'Type', 'Name', 'URL', 'Own permissions', 'Ann', 'Ann - how', 'SG', 'SG - how']);
+  assert.deepStrictEqual(m.rows[1], ['s', 's', 'File', 'D/f.docx', 's/D/f.docx', 'Inherits', '', '', 'Edit', 'Via group X']);
+  const d = PM.detailedCsv(ps, rows);
+  assert.strictEqual(d.rows.length, 2);
+  assert.deepStrictEqual(d.rows[0].slice(-3), ['Ann', 'Read', 'Direct']);
+  assert.deepStrictEqual(d.rows[1].slice(-3), ['SG', 'Edit', 'Via group X']);
 });
 
 // ---------------------------------------------------------------- runner

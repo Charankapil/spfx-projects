@@ -185,6 +185,7 @@ export type ViewKey =
   | 'locks'
   | 'grant'
   | 'accessreport'
+  | 'matrix'
   | 'create'
   | 'activity'
   | 'health'

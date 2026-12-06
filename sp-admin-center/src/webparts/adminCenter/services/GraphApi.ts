@@ -680,6 +680,16 @@ export class GraphApi {
       .map((g) => ({ id: g.id.toLowerCase(), displayName: g.displayName || g.mail || g.id, mail: g.mail || '' }));
   }
 
+  /**
+   * Every group (security, Microsoft 365, mail-enabled) a user or a group belongs to, directly
+   * or through nested groups: what SharePoint counts when it checks access.
+   */
+  public async transitiveGroups(kind: 'users' | 'groups', idOrUpn: string): Promise<Array<{ id: string; displayName: string }>> {
+    const who = kind === 'groups' ? assertGuid(idOrUpn) : encodeURIComponent(idOrUpn.trim());
+    const res = await this.client.getAll<IRawGroup>(`/v1.0/${kind}/${who}/transitiveMemberOf/microsoft.graph.group?$select=id,displayName,mail&$top=999`, 20000, undefined, { cacheTtlMs: 0 });
+    return res.items.map((g) => ({ id: String(g.id).toLowerCase(), displayName: g.displayName || g.mail || g.id }));
+  }
+
   /** Owners of many groups: 20 groups per batch request. */
   public async ownersMany(groupIds: string[], onProgress?: (done: number, total: number) => void, shouldStop?: () => boolean): Promise<{ [id: string]: IDirectoryObject[] | undefined }> {
     const ids = groupIds.map((g) => assertGuid(g).toLowerCase()).filter((g, i, a) => a.indexOf(g) === i);
