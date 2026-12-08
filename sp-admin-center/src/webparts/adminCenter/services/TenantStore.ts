@@ -1,4 +1,4 @@
-import { entityOf, HttpError, odataString, rowsOf, SPClient, trimSlash, encodePathLiteral } from '../core/SPClient';
+import { entityOf, HttpError, nextLinkOf, odataString, rowsOf, SPClient, trimSlash, encodePathLiteral } from '../core/SPClient';
 import { IGrowthSettings } from './GrowthEngine';
 import { parseCsv } from './csv';
 import { buildSnapshot, IBuildStats, IMapping, ISnapshotData } from './StorageImport';
@@ -17,6 +17,11 @@ export interface ITenantIndex {
   mapping?: IMapping;
   /** Library folder (server-relative) the last import came from, for one-click re-import. */
   folder?: string;
+  /** Site (absolute URL) that folder is on; missing = this site. */
+  folderWeb?: string;
+  /** Library root folder of `folder`, and whether files in its subfolders count too. */
+  library?: string;
+  deep?: boolean;
   lastFile?: { name: string; modified: number };
   /** Inventory figures for the latest snapshot (the tenant dashboard). */
   overview?: ITenantOverview;
@@ -28,6 +33,8 @@ export interface ITenantIndex {
 
 export interface ICsvFile {
   name: string;
+  /** Folder the file is in, relative to the folder that was listed ("" = that folder). */
+  where?: string;
   serverRelativeUrl: string;
   modified?: Date;
   size: number;
@@ -54,6 +61,9 @@ function normalizeIndex(raw: unknown): ITenantIndex {
     summary: r.summary,
     mapping: r.mapping,
     folder: r.folder,
+    folderWeb: typeof r.folderWeb === 'string' ? r.folderWeb : undefined,
+    library: typeof r.library === 'string' ? r.library : undefined,
+    deep: !!r.deep,
     lastFile: r.lastFile,
     overview: r.overview,
     capacityTB: isFinite(Number(r.capacityTB)) && Number(r.capacityTB) > 0 ? Number(r.capacityTB) : undefined,
@@ -69,6 +79,10 @@ function normalizeIndex(raw: unknown): ITenantIndex {
  * total (list, read CSV, write snapshot, read up to 7 earlier snapshots, write
  * index), however many sites the CSV holds.
  */
+function newestFirst(a: ICsvFile, b: ICsvFile): number {
+  return (b.modified ? b.modified.getTime() : 0) - (a.modified ? a.modified.getTime() : 0);
+}
+
 export class TenantStore {
   private origin: string;
 
@@ -148,30 +162,114 @@ export class TenantStore {
 
   // ---- finding the CSV -------------------------------------------------------
 
-  public async listLibraries(): Promise<Array<{ title: string; rootFolder: string }>> {
-    const j = await this.client.get(`${this.web}/_api/web/lists?$select=Title,Hidden,BaseType,RootFolder/ServerRelativeUrl&$expand=RootFolder&$filter=BaseType eq 1`.replace(/ /g, '%20'));
+  /** Absolute URL of a site to read CSV files from (this site when not given). */
+  private webOf(webUrl?: string): string {
+    if (!webUrl) {
+      return this.web;
+    }
+    const w = trimSlash(webUrl);
+    if (w.toLowerCase().indexOf(this.origin.toLowerCase()) !== 0) {
+      throw new Error(`Only sites on ${this.origin} can be used.`);
+    }
+    return w;
+  }
+
+  /**
+   * The site behind a pasted address: a site, subsite, library, folder or file URL (also the
+   * "AllItems.aspx?id=..." form). Returns the site and, when the address points inside it, the folder.
+   */
+  public async resolveLocation(input: string): Promise<{ webUrl: string; title: string; folder?: string }> {
+    const raw = input.trim();
+    let u: URL;
+    try {
+      u = new URL(raw);
+    } catch {
+      throw new Error('Paste a full address, e.g. ' + this.origin + '/sites/reports');
+    }
+    if (u.origin.toLowerCase() !== this.origin.toLowerCase()) {
+      throw new Error(`Only sites on ${this.origin} can be used.`);
+    }
+    const idParam = u.searchParams.get('id') || u.searchParams.get('RootFolder') || '';
+    let path = decodeURIComponent(u.pathname).replace(/\/(Forms\/[^/]+\.aspx|[^/]+\.aspx)$/i, '').replace(/\/+$/, '');
+    path = path.replace(/\/_layouts\/.*$/i, '').replace(/\/SitePages$/i, '');
+    // Longest prefix first: a subsite wins over its parent; non-site segments fail and are dropped.
+    const parts = path.split('/').filter((x) => !!x);
+    let lastError: unknown;
+    for (let n = Math.min(parts.length, 8); n >= 0; n--) {
+      const candidate = this.origin + (n ? '/' + parts.slice(0, n).map(encodeURIComponent).join('/') : '');
+      try {
+        const w = entityOf<{ Url?: string; Title?: string; ServerRelativeUrl?: string }>(await this.client.get(`${candidate}/_api/web?$select=Url,Title,ServerRelativeUrl`, { cacheTtlMs: 0 }));
+        const webUrl = trimSlash(String(w.Url || candidate));
+        const webPath = trimSlash(String(w.ServerRelativeUrl || ''));
+        const inside = (idParam || path).replace(/\/+$/, '');
+        const folder = inside.toLowerCase().indexOf(webPath.toLowerCase() + '/') === 0 && !/\.[a-z0-9]{2,5}$/i.test(inside) ? inside : undefined;
+        return { webUrl, title: String(w.Title || webUrl), folder };
+      } catch (e) {
+        if (e instanceof HttpError && (e.status === 401 || e.status === 403)) {
+          throw new Error('You do not have access to that site.');
+        }
+        lastError = e;
+      }
+    }
+    throw lastError instanceof Error ? new Error(`No site found at that address (${lastError.message}).`) : new Error('No site found at that address.');
+  }
+
+  public async listLibraries(webUrl?: string): Promise<Array<{ title: string; rootFolder: string }>> {
+    const j = await this.client.get(`${this.webOf(webUrl)}/_api/web/lists?$select=Title,Hidden,BaseType,RootFolder/ServerRelativeUrl&$expand=RootFolder&$filter=BaseType eq 1`.replace(/ /g, '%20'), { cacheTtlMs: 0 });
     return rowsOf<{ Title?: string; Hidden?: boolean; RootFolder?: { ServerRelativeUrl?: string } }>(j)
       .filter((l) => !l.Hidden && l.RootFolder && l.RootFolder.ServerRelativeUrl)
       .map((l) => ({ title: String(l.Title), rootFolder: String((l.RootFolder as { ServerRelativeUrl: string }).ServerRelativeUrl) }));
   }
 
-  public async listFolders(folder: string): Promise<Array<{ name: string; path: string }>> {
-    const j = await this.client.get(`${this.folderUrl(folder)}/Folders?$select=Name,ServerRelativeUrl&$top=200`, { cacheTtlMs: 0 });
+  public async listFolders(folder: string, webUrl?: string): Promise<Array<{ name: string; path: string }>> {
+    const j = await this.client.get(`${this.webOf(webUrl)}/_api/web/GetFolderByServerRelativeUrl('${encodePathLiteral(folder)}')/Folders?$select=Name,ServerRelativeUrl&$top=500`, { cacheTtlMs: 0 });
     return rowsOf<{ Name?: string; ServerRelativeUrl?: string }>(j)
       .filter((f) => f.Name && f.Name !== 'Forms' && f.Name.charAt(0) !== '_')
-      .map((f) => ({ name: String(f.Name), path: String(f.ServerRelativeUrl) }));
+      .map((f) => ({ name: String(f.Name), path: String(f.ServerRelativeUrl) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  public async listCsvFiles(folder: string): Promise<ICsvFile[]> {
-    const j = await this.client.get(`${this.folderUrl(folder)}/Files?$select=Name,ServerRelativeUrl,TimeLastModified,Length&$top=500`, { cacheTtlMs: 0 });
+  /** CSV files in one folder, newest first. */
+  public async listCsvFiles(folder: string, webUrl?: string): Promise<ICsvFile[]> {
+    const j = await this.client.get(`${this.webOf(webUrl)}/_api/web/GetFolderByServerRelativeUrl('${encodePathLiteral(folder)}')/Files?$select=Name,ServerRelativeUrl,TimeLastModified,Length&$top=500`, { cacheTtlMs: 0 });
     return rowsOf<{ Name?: string; ServerRelativeUrl?: string; TimeLastModified?: string; Length?: string | number }>(j)
       .filter((f) => /\.csv$/i.test(String(f.Name)))
-      .map((f) => ({ name: String(f.Name), serverRelativeUrl: String(f.ServerRelativeUrl), modified: toDate(f.TimeLastModified), size: Number(f.Length) || 0 }))
-      .sort((a, b) => (b.modified ? b.modified.getTime() : 0) - (a.modified ? a.modified.getTime() : 0));
+      .map((f) => ({ name: String(f.Name), serverRelativeUrl: String(f.ServerRelativeUrl), modified: toDate(f.TimeLastModified), size: Number(f.Length) || 0, where: '' }))
+      .sort(newestFirst);
   }
 
-  public readCsv(serverRelativeUrl: string): Promise<string> {
-    return this.client.getText(`${this.fileUrl(serverRelativeUrl)}/$value`);
+  /**
+   * CSV files in a folder and every folder below it, newest first: the library's items are read
+   * 5,000 per request (fine on large libraries) and filtered here. Stops after `maxItems` items.
+   */
+  public async listCsvFilesDeep(library: string, folder: string, webUrl?: string, maxItems = 100000): Promise<{ files: ICsvFile[]; truncated: boolean }> {
+    const web = this.webOf(webUrl);
+    const prefix = trimSlash(folder).toLowerCase() + '/';
+    const files: ICsvFile[] = [];
+    let seen = 0;
+    let next: string | undefined = `${web}/_api/web/GetList('${encodePathLiteral(library)}')/items?$select=FileLeafRef,FileRef,FSObjType,Modified,File_x0020_Size&$top=5000`;
+    while (next) {
+      const page = await this.client.get(next, { cacheTtlMs: 0 });
+      const rows = rowsOf<{ FileLeafRef?: string; FileRef?: string; FSObjType?: number | string; Modified?: string; File_x0020_Size?: string | number }>(page);
+      seen += rows.length;
+      rows.forEach((r) => {
+        const ref = String(r.FileRef || '');
+        if (Number(r.FSObjType) === 1 || !/\.csv$/i.test(String(r.FileLeafRef || '')) || ref.toLowerCase().indexOf(prefix) !== 0) {
+          return;
+        }
+        const rel = ref.substring(prefix.length);
+        files.push({ name: String(r.FileLeafRef), serverRelativeUrl: ref, modified: toDate(r.Modified), size: Number(r.File_x0020_Size) || 0, where: rel.indexOf('/') > 0 ? rel.substring(0, rel.lastIndexOf('/')) : '' });
+      });
+      next = nextLinkOf(page);
+      if (next && seen >= maxItems) {
+        return { files: files.sort(newestFirst), truncated: true };
+      }
+    }
+    return { files: files.sort(newestFirst), truncated: false };
+  }
+
+  public readCsv(serverRelativeUrl: string, webUrl?: string): Promise<string> {
+    return this.client.getText(`${this.webOf(webUrl)}/_api/web/GetFileByServerRelativeUrl('${encodePathLiteral(serverRelativeUrl)}')/$value`);
   }
 
   public async getFileInfo(serverRelativeUrl: string): Promise<ICsvFile> {
@@ -185,7 +283,7 @@ export class TenantStore {
   public async importCsv(
     text: string | string[][],
     mapping: IMapping,
-    when: { t: number; fileName: string; folder?: string; modified?: number; keepMapping?: boolean },
+    when: { t: number; fileName: string; folder?: string; folderWeb?: string; library?: string; deep?: boolean; modified?: number; keepMapping?: boolean },
     settings: IGrowthSettings,
     progress?: (step: string) => void
   ): Promise<IImportResult> {
@@ -238,6 +336,10 @@ export class TenantStore {
       // A live sync from Microsoft 365 must not replace the column mapping of the CSV import.
       mapping: when.keepMapping ? latest.mapping : mapping,
       folder: when.folder || latest.folder,
+      // Where the file came from, kept together so "import newest" looks in the same place.
+      folderWeb: when.folder ? when.folderWeb : latest.folderWeb,
+      library: when.folder ? when.library : latest.library,
+      deep: when.folder ? !!when.deep : latest.deep,
       lastFile: when.modified ? { name: when.fileName, modified: when.modified } : latest.lastFile
     };
     await this.writeFile(INDEX_FILE, JSON.stringify(next));

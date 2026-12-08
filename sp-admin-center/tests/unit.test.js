@@ -2607,6 +2607,91 @@ test('subsites: "has subsites" check, and the access report scanning every subsi
   assert.strictEqual(t2.calls.length, 1);
 });
 
+// ---------------------------------------------------------------- CSV from any site, folder or subfolder
+function otherSiteEnv() {
+  const calls = [];
+  const c = make(async (m, url) => {
+    const u = decodeURIComponent(url).replace(ORIGIN, '');
+    calls.push(u);
+    // Sites that exist: /sites/reports and its subsite /sites/reports/fin; /sites/secret denies.
+    const web = u.split('/_api/')[0];
+    if (/\/_api\/web\?\$select=Url,Title/.test(u)) {
+      if (web === '/sites/reports' || web === '/sites/reports/fin') return json({ Url: ORIGIN + web, Title: web === '/sites/reports' ? 'Reports' : 'Finance', ServerRelativeUrl: web });
+      if (web === '/sites/secret') return json({ error: { message: 'Access denied.' } }, 403);
+      return json({ error: { message: 'Not found' } }, 404);
+    }
+    if (/GetList\('\/sites\/reports\/Shared Documents'\)\/items/.test(u)) {
+      const D = '/sites/reports/Shared Documents';
+      if (/skiptoken/.test(u)) return json({ value: [{ FileLeafRef: 'Sites 2026-12-08.csv', FileRef: D + '/PowerBI Dashboard/2026/12/Sites 2026-12-08.csv', FSObjType: 0, Modified: '2026-12-08T06:00:00Z', File_x0020_Size: '900' }] });
+      return json({
+        value: [
+          { FileLeafRef: 'PowerBI Dashboard', FileRef: D + '/PowerBI Dashboard', FSObjType: 1 },
+          { FileLeafRef: 'top.csv', FileRef: D + '/top.csv', FSObjType: 0, Modified: '2026-12-01T00:00:00Z', File_x0020_Size: '10' },
+          { FileLeafRef: 'Sites 2026-12-07.csv', FileRef: D + '/PowerBI Dashboard/2026/12/Sites 2026-12-07.csv', FSObjType: 0, Modified: '2026-12-07T06:00:00Z', File_x0020_Size: '800' },
+          { FileLeafRef: 'readme.txt', FileRef: D + '/PowerBI Dashboard/readme.txt', FSObjType: 0 },
+          { FileLeafRef: 'x.csv', FileRef: D + '/PowerBI Dashboards-old/x.csv', FSObjType: 0 }
+        ],
+        'odata.nextLink': ORIGIN + "/sites/reports/_api/web/GetList('/sites/reports/Shared%20Documents')/items?%24skiptoken=Paged%3dTRUE%26p_ID%3d5&%24top=5000"
+      });
+    }
+    if (/GetFileByServerRelativeUrl\('[^']+'\)\/\$value/.test(u)) return new Response('a,b\n', { status: 200 });
+    return json({ error: { message: 'unexpected ' + u } }, 500);
+  });
+  return { c, calls, store: new TenantStore(c, ORIGIN + '/sites/admin') };
+}
+
+test('CSV import: any site, library or folder address resolves to its site and folder', async () => {
+  const { store, calls } = otherSiteEnv();
+  assert.deepStrictEqual(await store.resolveLocation(ORIGIN + '/sites/reports'), { webUrl: ORIGIN + '/sites/reports', title: 'Reports', folder: undefined });
+  assert.deepStrictEqual(await store.resolveLocation(ORIGIN + '/sites/reports/Shared%20Documents/PowerBI%20Dashboard'), { webUrl: ORIGIN + '/sites/reports', title: 'Reports', folder: '/sites/reports/Shared Documents/PowerBI Dashboard' });
+  assert.deepStrictEqual(
+    await store.resolveLocation(ORIGIN + '/sites/reports/Shared%20Documents/Forms/AllItems.aspx?id=%2Fsites%2Freports%2FShared%20Documents%2FPowerBI%20Dashboard%2F2026&viewid=x'),
+    { webUrl: ORIGIN + '/sites/reports', title: 'Reports', folder: '/sites/reports/Shared Documents/PowerBI Dashboard/2026' }
+  );
+  assert.deepStrictEqual(await store.resolveLocation(ORIGIN + '/sites/reports/fin/Docs/a'), { webUrl: ORIGIN + '/sites/reports/fin', title: 'Finance', folder: '/sites/reports/fin/Docs/a' }, 'subsite wins');
+  assert.strictEqual((await store.resolveLocation(ORIGIN + '/sites/reports/Shared%20Documents/x.csv')).folder, undefined, 'a file address opens its site');
+  await assert.rejects(() => store.resolveLocation(ORIGIN + '/sites/secret/Shared%20Documents'), /do not have access/);
+  await assert.rejects(() => store.resolveLocation('https://evil.example.com/sites/a'), /Only sites on/);
+  await assert.rejects(() => store.resolveLocation('reports'), /full address/);
+  assert.ok(calls.every((u) => !/evil/.test(u)));
+});
+
+test('CSV import: files in subfolders are found, newest first, with where they are', async () => {
+  const { store, calls } = otherSiteEnv();
+  const r = await store.listCsvFilesDeep('/sites/reports/Shared Documents', '/sites/reports/Shared Documents/PowerBI Dashboard', ORIGIN + '/sites/reports');
+  assert.deepStrictEqual(r.files.map((f) => [f.name, f.where]), [['Sites 2026-12-08.csv', '2026/12'], ['Sites 2026-12-07.csv', '2026/12']]);
+  assert.strictEqual(r.files[0].size, 900);
+  assert.ok(!r.truncated);
+  assert.ok(calls.some((u) => /^\/sites\/reports\/_api\/web\/GetList/.test(u)), 'read on the other site');
+  const all = await store.listCsvFilesDeep('/sites/reports/Shared Documents', '/sites/reports/Shared Documents', ORIGIN + '/sites/reports');
+  assert.deepStrictEqual(all.files.map((f) => f.where), ['PowerBI Dashboard/2026/12', 'PowerBI Dashboard/2026/12', '', 'PowerBI Dashboards-old']);
+  const cut = await store.listCsvFilesDeep('/sites/reports/Shared Documents', '/sites/reports/Shared Documents', ORIGIN + '/sites/reports', 5);
+  assert.ok(cut.truncated);
+  await store.readCsv('/sites/reports/Shared Documents/top.csv', ORIGIN + '/sites/reports');
+  assert.ok(/^\/sites\/reports\/_api\/web\/GetFileByServerRelativeUrl\('\/sites\/reports\/Shared Documents\/top.csv'\)\/\$value$/.test(calls[calls.length - 1]), calls[calls.length - 1]);
+  assert.throws(() => store.readCsv('/x.csv', 'https://evil.example.com/sites/a'), /Only sites on/);
+});
+
+test('CSV import: the source site, library and subfolder setting are remembered for "import newest"', async () => {
+  const { env, store } = tenantEnv();
+  await store.importCsv(csvFor({ '/sites/a': 10 }), MAPPING, { t: NOW, fileName: 's.csv', folder: '/sites/reports/Shared Documents/PowerBI Dashboard', folderWeb: ORIGIN + '/sites/reports', library: '/sites/reports/Shared Documents', deep: true, modified: NOW }, GE.DEFAULT_SETTINGS);
+  let idx = await store.loadIndex(true);
+  assert.strictEqual(idx.folderWeb, ORIGIN + '/sites/reports');
+  assert.strictEqual(idx.library, '/sites/reports/Shared Documents');
+  assert.strictEqual(idx.deep, true);
+  // A live sync (no folder) keeps where the CSV comes from.
+  await store.importCsv(csvFor({ '/sites/a': 11 }), MAPPING, { t: NOW + 86400, fileName: 'sync', keepMapping: true }, GE.DEFAULT_SETTINGS);
+  idx = await store.loadIndex(true);
+  assert.strictEqual(idx.folderWeb, ORIGIN + '/sites/reports');
+  assert.strictEqual(idx.deep, true);
+  // A local file from this site: back to this site.
+  await store.importCsv(csvFor({ '/sites/a': 12 }), MAPPING, { t: NOW + 2 * 86400, fileName: 'x.csv', folder: '/sites/admin/Shared Documents', modified: NOW }, GE.DEFAULT_SETTINGS);
+  idx = await store.loadIndex(true);
+  assert.strictEqual(idx.folderWeb, undefined);
+  assert.strictEqual(idx.deep, false);
+  assert.ok(env.writes.length > 0);
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   let failed = 0;

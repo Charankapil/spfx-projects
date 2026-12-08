@@ -107,8 +107,12 @@ named like `ArchiveStatus` / `TimeDeleted`). Deleted sites are counted but never
 growth alerts.
 
 If a flow (Power Automate, PowerShell, anything) saves the SharePoint admin center
-site list to a CSV in a library on this site, **Storage growth > All sites > Import CSV**
-lets you pick that file (browse a library and folder, or upload from your computer).
+site list to a CSV, **Import CSV** (Tenant dashboard, or Storage growth > All sites) lets
+you pick that file from **any site on the tenant**: paste a site, library or folder address
+(the browser address of a library view works too) or stay on this site, browse into
+subfolders (breadcrumb to go back up), and with **Include subfolders** (on by default) every
+CSV below the current folder is listed, newest first, with the folder it is in (the library
+is read 5,000 items per request, up to 100,000). Or upload from your computer.
 
 - **Column detection.** The site address and storage-used columns are found by name
   (`SiteUrl`, `Url`, `StorageUsed`, `StorageUsageCurrent`, `Storage used (GB)`, and similar),
@@ -122,7 +126,9 @@ lets you pick that file (browse a library and folder, or upload from your comput
 - **Skipped rows:** no address, no valid number, deleted sites, OneDrive sites (switchable),
   duplicates.
 - **One click next time:** *Import newest from last folder* picks the newest CSV in the
-  folder of the last import, skips it if it has not changed since, and otherwise imports it.
+  folder of the last import (same site, and its subfolders too when *Include subfolders* was
+  on, e.g. a flow writing into dated folders), skips it if it has not changed since, and
+  otherwise imports it.
 - **Cost, however many sites:** an import takes about a dozen requests in total (list, read
   the CSV, write the snapshot, read up to 7 earlier snapshots, write the index). Each
   snapshot is one small file in Site Assets (about half a megabyte for 17,000 sites). The

@@ -43,10 +43,10 @@ export const TenantTab: React.FC<{ doc: IGrowthDoc; index?: ITenantIndex; indexE
     }
     setBusy('Looking for the newest CSV…');
     try {
-      const files = await tenant.listCsvFiles(index.folder);
+      const files = index.deep && index.library ? (await tenant.listCsvFilesDeep(index.library, index.folder, index.folderWeb)).files : await tenant.listCsvFiles(index.folder, index.folderWeb);
       const f = files[0];
       if (!f) {
-        ctx.notify('There is no CSV in the folder the last import came from.', 'info');
+        ctx.notify(`There is no CSV in the folder the last import came from${index.deep ? ' (or its subfolders)' : ''}.`, 'info');
         return;
       }
       const modified = f.modified ? Math.floor(f.modified.getTime() / 1000) : Math.floor(Date.now() / 1000);
@@ -55,14 +55,14 @@ export const TenantTab: React.FC<{ doc: IGrowthDoc; index?: ITenantIndex; indexE
         return;
       }
       setBusy(`Reading ${f.name}…`);
-      const text = await tenant.readCsv(f.serverRelativeUrl);
+      const text = await tenant.readCsv(f.serverRelativeUrl, index.folderWeb);
       const headers = parseCsv(text)[0] || [];
       if (headers.indexOf(index.mapping.url) < 0 || headers.indexOf(index.mapping.storage) < 0) {
         ctx.notify('The columns in this file differ from the last import, so please review the mapping.', 'info');
         setImportOpen(true);
         return;
       }
-      const r = await tenant.importCsv(text, index.mapping, { t: modified, fileName: f.name, folder: index.folder, modified }, await freshSettings(), setBusy);
+      const r = await tenant.importCsv(text, index.mapping, { t: modified, fileName: f.name, folder: index.folder, folderWeb: index.folderWeb, library: index.library, deep: index.deep, modified }, await freshSettings(), setBusy);
       ctx.log('Import storage CSV', `${f.name}: ${r.stats.kept} sites`, true);
       ctx.notify(`Imported ${r.stats.kept.toLocaleString()} sites from ${f.name}.`, 'success');
       reload();

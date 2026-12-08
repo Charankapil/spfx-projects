@@ -12,6 +12,7 @@ import {
   Pivot,
   PivotItem,
   PrimaryButton,
+  Link,
   Selection,
   SelectionMode,
   TextField,
@@ -38,12 +39,33 @@ interface ILoaded {
   text: string;
   name: string;
   folder?: string;
+  folderWeb?: string;
+  library?: string;
+  deep?: boolean;
   /** Epoch seconds the file was last modified (the default snapshot date). */
   modified: number;
 }
 
 function dirOf(path: string): string {
   return path.substring(0, path.lastIndexOf('/'));
+}
+
+/** Breadcrumb from the library down to `folder`. */
+function crumbs(lib: string, folder: string, libs: Array<{ title: string; rootFolder: string }>): Array<{ name: string; path: string }> {
+  const l = libs.filter((x) => x.rootFolder === lib)[0];
+  const out = [{ name: l ? l.title : lib.substring(lib.lastIndexOf('/') + 1), path: lib }];
+  if (folder.toLowerCase().indexOf(lib.toLowerCase() + '/') === 0) {
+    let path = lib;
+    folder
+      .substring(lib.length + 1)
+      .split('/')
+      .filter((x) => !!x)
+      .forEach((seg) => {
+        path += '/' + seg;
+        out.push({ name: seg, path });
+      });
+  }
+  return out;
 }
 
 /**
@@ -56,11 +78,17 @@ export const ImportPanel: React.FC<{ open: boolean; onDismiss: () => void; index
   const { tenant } = ctx;
   const origin = (/^(https:\/\/[^/]+)/i.exec(ctx.homeWebUrl) || [''])[1];
 
+  const home = ctx.homeWebUrl.replace(/\/+$/, '');
+  const [webUrl, setWebUrl] = React.useState(home);
+  const [webTitle, setWebTitle] = React.useState<string>('');
+  const [siteText, setSiteText] = React.useState(home);
   const [libs, setLibs] = React.useState<Array<{ title: string; rootFolder: string }>>([]);
   const [lib, setLib] = React.useState<string | undefined>();
   const [folders, setFolders] = React.useState<Array<{ name: string; path: string }>>([]);
   const [folder, setFolder] = React.useState<string | undefined>();
+  const [deep, setDeep] = React.useState(true);
   const [files, setFiles] = React.useState<ICsvFile[]>([]);
+  const [truncated, setTruncated] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | undefined>();
   const [loaded, setLoaded] = React.useState<ILoaded | undefined>();
@@ -80,61 +108,89 @@ export const ImportPanel: React.FC<{ open: boolean; onDismiss: () => void; index
     []
   );
 
-  const loadFolderFiles = async (path: string): Promise<void> => {
+  /** Opens a folder: its subfolders, and the CSV files in it (and below it, when "include subfolders" is on). */
+  const navigate = async (web: string, library: string, path: string, withSubfolders: boolean): Promise<void> => {
+    setFolder(path);
     setBusy(true);
     setError(undefined);
+    setFiles([]);
+    setFolders([]);
+    setTruncated(false);
     try {
-      setFiles(await tenant.listCsvFiles(path));
+      const [sub, found] = await Promise.all([
+        tenant.listFolders(path, web).catch(() => [] as Array<{ name: string; path: string }>),
+        withSubfolders ? tenant.listCsvFilesDeep(library, path, web) : tenant.listCsvFiles(path, web).then((f) => ({ files: f, truncated: false }))
+      ]);
+      setFolders(sub);
+      setFiles(found.files);
+      setTruncated(found.truncated);
     } catch (e) {
       setError((e as Error).message);
-      setFiles([]);
     } finally {
       setBusy(false);
     }
   };
 
-  const chooseLibrary = async (rootFolder: string): Promise<void> => {
+  const chooseLibrary = (rootFolder: string): Promise<void> => {
     setLib(rootFolder);
-    setFolder(rootFolder);
+    return navigate(webUrl, rootFolder, rootFolder, deep);
+  };
+
+  /** Opens a site's libraries, starting in `startFolder` when given (else its documents library). */
+  const openSite = async (web: string, title: string, startFolder?: string, withSubfolders: boolean = deep): Promise<void> => {
+    setBusy(true);
+    setError(undefined);
+    setFiles([]);
     setFolders([]);
+    // Shown even if the site cannot be read, so "This site" and the address box still work.
+    setWebUrl(web);
+    setSiteText(web);
     try {
-      setFolders(await tenant.listFolders(rootFolder));
-    } catch {
-      /* subfolders are optional */
+      const l = await tenant.listLibraries(web);
+      setWebUrl(web);
+      setWebTitle(title);
+      setSiteText(web);
+      setLibs(l);
+      const sf = (startFolder || '').toLowerCase();
+      const known = sf ? l.filter((x) => sf === x.rootFolder.toLowerCase() || sf.indexOf(x.rootFolder.toLowerCase() + '/') === 0)[0] : undefined;
+      const start = known || l.filter((x) => /\/Shared Documents$/i.test(x.rootFolder))[0] || l[0];
+      if (!start) {
+        setLib(undefined);
+        setFolder(undefined);
+        setError('This site has no document libraries you can see.');
+        return;
+      }
+      setLib(start.rootFolder);
+      await navigate(web, start.rootFolder, known && startFolder ? startFolder : start.rootFolder, withSubfolders);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
     }
-    await loadFolderFiles(rootFolder);
+  };
+
+  const goToSite = async (): Promise<void> => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const r = await tenant.resolveLocation(siteText);
+      await openSite(r.webUrl, r.title, r.folder);
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
   };
 
   React.useEffect(() => {
     if (!open || libs.length > 0) {
       return;
     }
-    let alive = true;
-    setBusy(true);
-    tenant
-      .listLibraries()
-      .then((l) => {
-        if (!alive) {
-          return;
-        }
-        setLibs(l);
-        // Start where the last import came from, else the first library.
-        const known = index && index.folder ? l.filter((x) => index.folder && index.folder.indexOf(x.rootFolder) === 0)[0] : undefined;
-        const start = known || l[0];
-        if (start) {
-          chooseLibrary(start.rootFolder).then(() => {
-            if (known && index && index.folder && index.folder !== known.rootFolder) {
-              setFolder(index.folder);
-              loadFolderFiles(index.folder);
-            }
-          });
-        }
-      })
-      .catch((e) => alive && setError((e as Error).message))
-      .then(() => alive && setBusy(false));
-    return () => {
-      alive = false;
-    };
+    // Start where the last import came from (its site, folder and subfolder setting), else this site.
+    // (Imports made before subfolder support have no library saved: subfolders stay on.)
+    const startDeep = index && index.library && index.folder ? !!index.deep : true;
+    setDeep(startDeep);
+    const startWeb = (index && index.folderWeb) || home;
+    openSite(startWeb, '', index && index.folder ? index.folder : undefined, startDeep).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -151,8 +207,17 @@ export const ImportPanel: React.FC<{ open: boolean; onDismiss: () => void; index
     setBusy(true);
     setError(undefined);
     try {
-      const text = await tenant.readCsv(f.serverRelativeUrl);
-      adopt({ text, name: f.name, folder: dirOf(f.serverRelativeUrl), modified: f.modified ? Math.floor(f.modified.getTime() / 1000) : Math.floor(Date.now() / 1000) });
+      const text = await tenant.readCsv(f.serverRelativeUrl, webUrl);
+      adopt({
+        text,
+        name: f.name,
+        // With subfolders on, "import newest" looks in this folder and below; else in the file's own folder.
+        folder: deep && folder ? folder : dirOf(f.serverRelativeUrl),
+        folderWeb: webUrl.toLowerCase() === home.toLowerCase() ? undefined : webUrl,
+        library: lib,
+        deep: deep && !!folder,
+        modified: f.modified ? Math.floor(f.modified.getTime() / 1000) : Math.floor(Date.now() / 1000)
+      });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -177,7 +242,7 @@ export const ImportPanel: React.FC<{ open: boolean; onDismiss: () => void; index
     setImporting(true);
     setError(undefined);
     try {
-      const r = await tenant.importCsv(loaded.text, mapping, { t, fileName: loaded.name, folder: loaded.folder, modified: loaded.modified }, settings, setStep);
+      const r = await tenant.importCsv(loaded.text, mapping, { t, fileName: loaded.name, folder: loaded.folder, folderWeb: loaded.folderWeb, library: loaded.library, deep: loaded.deep, modified: loaded.modified }, settings, setStep);
       ctx.log('Import storage CSV', `${loaded.name}: ${r.stats.kept} sites`, true);
       ctx.notify(`Imported ${r.stats.kept.toLocaleString()} sites from ${loaded.name}.${r.replaced ? ' It replaced an earlier snapshot from the same day.' : ''}`, 'success');
       onImported(r);
@@ -201,33 +266,81 @@ export const ImportPanel: React.FC<{ open: boolean; onDismiss: () => void; index
   return (
     <Panel isOpen={open} onDismiss={onDismiss} type={PanelType.large} headerText="Import storage CSV" closeButtonAriaLabel="Close" isLightDismiss={!loaded}>
       <p className={styles.muted}>
-        Pick the CSV your flow saves from the SharePoint admin center site list. It needs one column with the site address and one with the storage used. Everything is read in your browser and saved as a snapshot in Site Assets.
+        Pick the CSV your flow saves from the SharePoint admin center site list, from any site, library or folder on your tenant. It needs one column with the site address and one with the storage used. Everything is read in your browser and saved as a snapshot in Site Assets.
       </p>
 
       {!loaded && (
         <Pivot aria-label="CSV source">
-          <PivotItem headerText="From a library on this site">
+          <PivotItem headerText="From SharePoint">
             <div style={{ paddingTop: 12 }}>
-              <div className={styles.filters}>
-                <Dropdown className={styles.field} label="Library" selectedKey={lib} options={libs.map((l) => ({ key: l.rootFolder, text: l.title }))} onChange={(_, o) => o && chooseLibrary(String(o.key))} />
-                <Dropdown
+              <div className={styles.filters} style={{ alignItems: 'flex-end' }}>
+                <TextField
                   className={styles.field}
-                  label="Folder"
-                  selectedKey={folder}
-                  options={(lib ? [{ key: lib, text: '(top level)' }] : []).concat(folders.map((f) => ({ key: f.path, text: f.name })))}
-                  onChange={(_, o) => {
-                    if (o) {
-                      setFolder(String(o.key));
-                      loadFolderFiles(String(o.key));
+                  styles={{ root: { minWidth: 320, flex: '1 1 420px' } }}
+                  label="Site (or paste a library or folder address)"
+                  value={siteText}
+                  onChange={(_, v) => setSiteText(v || '')}
+                  onKeyDown={(e) => e.key === 'Enter' && siteText.trim() && goToSite()}
+                  disabled={busy}
+                />
+                <DefaultButton onClick={goToSite} disabled={busy || !siteText.trim()}>
+                  Open
+                </DefaultButton>
+                {webUrl.toLowerCase() !== home.toLowerCase() && (
+                  <DefaultButton onClick={() => openSite(home, '')} disabled={busy}>
+                    This site
+                  </DefaultButton>
+                )}
+              </div>
+              {webTitle && <p className={styles.muted} style={{ margin: '4px 0 0', fontSize: 12 }}>{webTitle}</p>}
+              <div className={styles.filters} style={{ alignItems: 'flex-end', marginTop: 8 }}>
+                <Dropdown className={styles.field} label="Library" selectedKey={lib} options={libs.map((l) => ({ key: l.rootFolder, text: l.title }))} onChange={(_, o) => o && chooseLibrary(String(o.key))} disabled={busy} />
+                <Toggle
+                  label="Include subfolders"
+                  inlineLabel
+                  checked={deep}
+                  onChange={(_, c) => {
+                    setDeep(!!c);
+                    if (lib && folder) {
+                      navigate(webUrl, lib, folder, !!c);
                     }
                   }}
+                  disabled={busy}
                 />
-                <DefaultButton iconProps={{ iconName: 'Refresh' }} onClick={() => folder && loadFolderFiles(folder)} disabled={busy || !folder}>
+                <DefaultButton iconProps={{ iconName: 'Refresh' }} onClick={() => lib && folder && navigate(webUrl, lib, folder, deep)} disabled={busy || !folder}>
                   Refresh
                 </DefaultButton>
               </div>
+              {lib && folder && (
+                <nav aria-label="Folder" style={{ marginTop: 10, display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+                  {crumbs(lib, folder, libs).map((c, k, all) => (
+                    <React.Fragment key={c.path}>
+                      {k > 0 && <span className={styles.muted}>/</span>}
+                      {k === all.length - 1 ? <strong>{c.name}</strong> : <Link onClick={() => navigate(webUrl, lib, c.path, deep)} disabled={busy}>{c.name}</Link>}
+                    </React.Fragment>
+                  ))}
+                </nav>
+              )}
+              {folders.length > 0 && (
+                <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 6 }} aria-label="Subfolders">
+                  {folders.map((f) => (
+                    <DefaultButton key={f.path} iconProps={{ iconName: 'FabricFolder' }} text={f.name} onClick={() => lib && navigate(webUrl, lib, f.path, deep)} disabled={busy} styles={{ root: { minWidth: 0, height: 28, padding: '0 8px' } }} />
+                  ))}
+                </div>
+              )}
               {busy && <Loading text="Working…" />}
-              {!busy && files.length === 0 && folder && <div className={styles.empty}>No CSV files in this folder.</div>}
+              {!busy && files.length === 0 && folder && (
+                <div className={styles.empty}>
+                  No CSV files in this folder{deep ? ' or its subfolders' : ''}.
+                  {!deep && (
+                    <>
+                      {' '}
+                      <Link onClick={() => { setDeep(true); if (lib) { navigate(webUrl, lib, folder, true); } }}>Look in subfolders too</Link>
+                    </>
+                  )}
+                </div>
+              )}
+              {truncated && <MessageBar messageBarType={MessageBarType.warning}>This library is very large: only its first 100,000 items were searched. Open the folder that holds the CSV to narrow the search.</MessageBar>}
               {files.length > 0 && (
                 <div className={styles.tableWrap} style={{ marginTop: 10 }}>
                   <DetailsList
@@ -237,6 +350,7 @@ export const ImportPanel: React.FC<{ open: boolean; onDismiss: () => void; index
                     layoutMode={DetailsListLayoutMode.justified}
                     columns={[
                       { key: 'n', name: 'File', minWidth: 200, isResizable: true, onRender: (f: ICsvFile) => <strong>{f.name}</strong> },
+                      ...(deep ? [{ key: 'w', name: 'Folder', minWidth: 140, isResizable: true, onRender: (f: ICsvFile) => (f.where ? f.where : <span className={styles.muted}>(this folder)</span>) }] : []),
                       { key: 'm', name: 'Modified', minWidth: 140, onRender: (f: ICsvFile) => formatDateTime(f.modified) },
                       { key: 's', name: 'Size', minWidth: 70, onRender: (f: ICsvFile) => formatBytes(f.size) },
                       { key: 'a', name: '', minWidth: 90, onRender: (f: ICsvFile) => <PrimaryButton text="Use this file" onClick={() => pickFile(f)} disabled={busy} /> }
