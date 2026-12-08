@@ -504,6 +504,14 @@ export interface IMatrixJob {
   next: number;
   pending: number[];
   failed: Array<{ i: number; error: string }>;
+  /** Set aside site collections that have subsites instead of scanning them. */
+  skipSubsites?: boolean;
+  /** Indexes of the sites set aside because they have subsites (for a later run). */
+  setAside?: number[];
+  /** Set-aside sites queued to be scanned now, with their subsites. */
+  withSubsites?: number[];
+  /** Where the site list came from. */
+  from?: string;
   started: number;
   saved: number;
   finished: boolean;

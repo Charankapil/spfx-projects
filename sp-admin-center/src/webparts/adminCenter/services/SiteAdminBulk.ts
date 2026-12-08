@@ -220,6 +220,14 @@ export interface IAdminJob {
   rows: IAdminResult[];
   /** Sites that could not be processed at all (connection lost, throttled for too long...). */
   failed: Array<{ i: number; error: string }>;
+  /** Set aside site collections that have subsites instead of processing them. */
+  skipSubsites?: boolean;
+  /** Indexes of the sites set aside because they have subsites (for a later run). */
+  setAside?: number[];
+  /** Set-aside sites queued to be processed now (no subsite check). */
+  withSubsites?: number[];
+  /** Where the site list came from. */
+  from?: string;
   started: number;
   saved: number;
   finished: boolean;

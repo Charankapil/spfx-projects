@@ -2526,6 +2526,87 @@ test('permission matrix: CSV exports', () => {
   assert.deepStrictEqual(d.rows[1].slice(-3), ['SG', 'Edit', 'Via group X']);
 });
 
+// ---------------------------------------------------------------- site source (CSV) and subsites
+const SRC = src('services/siteSource');
+const ASC = src('services/AccessScan');
+
+test('site list from the imported CSV: archived apart, deleted and OneDrive left out', async () => {
+  const tenant = {
+    loadIndex: async () => ({ snapshots: [{ file: 'x', t: 1764000000 }], mapping: { archived: 'Archive status' }, lastFile: { name: 'sites.csv' } }),
+    loadLatestSnapshot: async () => ({
+      t: 1764000000,
+      u: ['/sites/a', '/sites/b', '/sites/c', 'https://contoso-my.sharepoint.com/personal/x', '/', '/sites/A'],
+      b: [1, 2, 3, 4, 5, 6],
+      q: [],
+      s: [0, 1, 2, 0, 0, 0],
+      titles: { '/sites/a': 'Alpha' }
+    })
+  };
+  const r = await SRC.csvSites(tenant, ORIGIN + '/sites/it');
+  assert.deepStrictEqual(r.sites, [{ url: ORIGIN + '/sites/a', title: 'Alpha' }, { url: ORIGIN, title: 'contoso.sharepoint.com' }]);
+  assert.deepStrictEqual(r.archived, [{ url: ORIGIN + '/sites/b', title: 'b' }]);
+  assert.ok(r.archiveKnown);
+  assert.strictEqual(r.at.getTime(), 1764000000 * 1000);
+  assert.strictEqual(r.file, 'sites.csv');
+  const none = await SRC.csvSites({ loadIndex: async () => ({ snapshots: [] }), loadLatestSnapshot: async () => undefined }, ORIGIN);
+  assert.strictEqual(none, undefined);
+  const noArchive = await SRC.csvSites({ loadIndex: async () => ({ snapshots: [], mapping: {} }), loadLatestSnapshot: async () => ({ t: 1, u: ['/sites/a'], b: [1], q: [] }) }, ORIGIN);
+  assert.ok(!noArchive.archiveKnown);
+});
+
+function subsiteTenant() {
+  const calls = [];
+  const READ = { Low: '138612833', High: '176' };
+  const NONE = { Low: '0', High: '0' };
+  const c = make(async (m, url) => {
+    const u = decodeURIComponent(url).replace(ORIGIN, '');
+    calls.push(u);
+    const web = u.split('/_api/')[0];
+    const api = u.split('/_api/')[1];
+    if (/^web\/webs/.test(api)) {
+      if (web === '/sites/p') return json({ value: [{ Title: 'Child', Url: ORIGIN + '/sites/p/child', HasUniqueRoleAssignments: false }, { Title: 'Own', Url: ORIGIN + '/sites/p/own', HasUniqueRoleAssignments: true }] });
+      if (web === '/sites/p/own') return json({ value: [{ Title: 'Deep', Url: ORIGIN + '/sites/p/own/deep', HasUniqueRoleAssignments: false }] });
+      return json({ value: [] });
+    }
+    if (/getusereffectivepermissions/.test(api)) return json(web === '/sites/p' ? NONE : READ);
+    if (/^web\/lists\?/.test(api)) return json({ value: [{ Id: 'l', Title: 'Docs', BaseType: 1, HasUniqueRoleAssignments: false, RootFolder: { ServerRelativeUrl: web + '/Docs' } }] });
+    if (/siteusers\?\$filter/.test(api)) return json({ value: web === '/sites/p' ? [{ Id: 9, LoginName: 'c:0t.c|tenant|x' }] : [] });
+    if (/siteusers\/getbyid\(9\)\/groups/.test(api)) return json({ value: [] });
+    if (/^web\/roleassignments/.test(api)) return json({ value: web === '/sites/p/own' ? [{ PrincipalId: 9, RoleDefinitionBindings: [{ Name: 'Edit', RoleTypeKind: 6 }] }] : [] });
+    return json({ error: { message: { value: 'no route ' + u } } }, 404);
+  });
+  return { c, calls };
+}
+
+test('subsites: "has subsites" check, and the access report scanning every subsite', async () => {
+  const t = subsiteTenant();
+  assert.strictEqual(await SRC.hasSubsites(t.c, ORIGIN + '/sites/p/'), true);
+  assert.strictEqual(await SRC.hasSubsites(t.c, ORIGIN + '/sites/q'), false);
+  assert.ok(/\/sites\/p\/_api\/web\/webs\?\$select=Id&\$top=1$/.test(t.calls[0]), t.calls[0]);
+  const scanner = new ASC.AccessScanner(t.c, ORIGIN + '/sites/it');
+  // Person: no access on the top site, Read on the subsite with its own permissions, inherited below it.
+  const rows = await scanner.scanSite({ url: ORIGIN + '/sites/p', title: 'P' }, { kind: 'user', key: 'ann@contoso.com', label: 'Ann' }, true, true);
+  const lvl = rows.length ? rows[0].level : '';
+  assert.ok(lvl && lvl !== 'No access', lvl);
+  assert.deepStrictEqual(rows.map((r) => [r.object, r.title, r.level, r.how]), [
+    ['Subsite', 'Own', lvl, 'Effective permission (own permissions)'],
+    ['Library', 'Docs', lvl, 'Inherits from subsite'],
+    ['Subsite', 'Deep', lvl, 'Inherits from parent site'],
+    ['Library', 'Docs', lvl, 'Inherits from subsite']
+  ]);
+  assert.strictEqual(rows[2].url, ORIGIN + '/sites/p/own/deep');
+  assert.ok(!t.calls.some((u) => /\/sites\/p\/child\/_api\/web\/getusereffectivepermissions/.test(u)), 'an inheriting subsite costs no permission check');
+  // Without subsites: only the top site.
+  assert.deepStrictEqual(await scanner.scanSite({ url: ORIGIN + '/sites/p', title: 'P' }, { kind: 'user', key: 'ann@contoso.com', label: 'Ann' }, false, false), []);
+  // Group: found in the site collection, Edit on the subsite with its own permissions and the one below.
+  const gr = await scanner.scanSite({ url: ORIGIN + '/sites/p', title: 'P' }, { kind: 'security', key: 'x', label: 'G' }, false, true);
+  assert.deepStrictEqual(gr.map((r) => [r.object, r.title, r.level]), [['Subsite', 'Own', 'Edit'], ['Subsite', 'Deep', 'Edit']]);
+  // A group unknown to the site collection never pays for the subsite listing.
+  const t2 = subsiteTenant();
+  assert.deepStrictEqual(await new ASC.AccessScanner(t2.c, ORIGIN).scanSite({ url: ORIGIN + '/sites/q', title: 'Q' }, { kind: 'security', key: 'x', label: 'G' }, true, true), []);
+  assert.strictEqual(t2.calls.length, 1);
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   let failed = 0;

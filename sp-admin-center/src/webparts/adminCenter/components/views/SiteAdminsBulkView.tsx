@@ -38,7 +38,8 @@ import {
 import styles from '../AdminCenter.module.scss';
 import { useAdmin } from '../shared/context';
 import { graphErrorText, useGraphScopes } from '../shared/graph';
-import { getInventory, setInventory } from '../shared/inventory';
+import { useSiteSource } from '../shared/siteSource';
+import { hasSubsites } from '../../services/siteSource';
 import { Card, Empty, Pill, StatTile, ViewHeader } from '../shared/ui';
 
 const GENTLE_PAUSE_MS = 500;
@@ -77,6 +78,7 @@ export const SiteAdminsBulkView: React.FC = () => {
   const [siteFilter, setSiteFilter] = React.useState('');
   const [siteList, setSiteList] = React.useState('');
   const [speed, setSpeed] = React.useState<'gentle' | 'normal'>('gentle');
+  const source = useSiteSource();
 
   const saved = React.useMemo(() => loadAdminJob(), []);
   const [job, setJob] = React.useState<IAdminJob | undefined>(saved && saved.job);
@@ -179,11 +181,22 @@ export const SiteAdminsBulkView: React.FC = () => {
         if (i === undefined) {
           return;
         }
-        j.pending.push(i);
         if (i >= j.next) {
           j.next = i + 1;
         }
+        if ((j.setAside || []).indexOf(i) >= 0) {
+          continue;
+        }
+        j.pending.push(i);
         try {
+          if (j.skipSubsites && (j.withSubsites || []).indexOf(i) < 0 && (await hasSubsites(ctx.client, sites[i].url))) {
+            // Has subsites: set aside for a later run (one small request).
+            j.setAside = (j.setAside || []).filter((x) => x !== i).concat(i);
+            j.pending = j.pending.filter((x) => x !== i);
+            failsInARow = 0;
+            persist(false);
+            continue;
+          }
           const rows = await bulk.processSite(sites[i], j.accounts, j.action, j.apply);
           // A resumed site may have been half done: replace its earlier rows, never duplicate them.
           j.rows = j.rows.filter((r) => r.siteUrl !== trimSlash(sites[i].url)).concat(rows);
@@ -226,6 +239,7 @@ export const SiteAdminsBulkView: React.FC = () => {
             `${j.apply ? 'Finished' : 'Preview finished'}: ${changed.toLocaleString()} change${changed === 1 ? '' : 's'} ${j.apply ? 'made' : 'to make'}` +
             (blocked ? `; ${blocked.toLocaleString()} could not be made here (download the PowerShell script)` : '') +
             (j.failed.length ? `; ${j.failed.length} site${j.failed.length === 1 ? '' : 's'} not reached (Retry failed)` : '') +
+            ((j.setAside || []).length ? `; ${(j.setAside || []).length} set aside because they have subsites` : '') +
             '.'
         });
       } else {
@@ -243,6 +257,7 @@ export const SiteAdminsBulkView: React.FC = () => {
         return;
       }
       let sites: SiteRef[];
+      let from = 'pasted';
       if (scope === 'list') {
         sites = parseSiteUrls(siteList, origin);
         if (!sites.length) {
@@ -250,15 +265,9 @@ export const SiteAdminsBulkView: React.FC = () => {
           return;
         }
       } else {
-        let inv = getInventory();
-        if (!inv) {
-          setBusy('Loading site collections…');
-          const r = await ctx.search.listSites(ctx.homeWebUrl, 100000, (n) => setBusy(`Loading site collections… ${n.toLocaleString()}`));
-          inv = { sites: r.sites, truncated: r.truncated, oneDriveHidden: r.oneDriveHidden, at: new Date() };
-          setInventory(inv);
-        }
-        const f = scope === 'filter' ? siteFilter.trim().toLowerCase() : '';
-        sites = inv.sites.filter((s) => s.manageable && (!f || (s.title + ' ' + s.url).toLowerCase().indexOf(f) >= 0)).map((s) => ({ url: s.url, title: s.title }));
+        const src = await source.load(scope === 'filter' ? siteFilter : '', setBusy);
+        sites = src.sites;
+        from = src.from;
       }
       if (!sites.length) {
         setMessage({ kind: MessageBarType.warning, text: 'No sites match.' });
@@ -272,6 +281,8 @@ export const SiteAdminsBulkView: React.FC = () => {
         title: apply ? (action === 'add' ? 'Add site collection admins' : 'Remove site collection admins') : 'Preview',
         message:
           (apply ? `${action === 'add' ? 'Add' : 'Remove'} ${who} ${action === 'add' ? 'as site collection admin on' : 'from the site collection admins of'} ${sites.length.toLocaleString()} site${sites.length === 1 ? '' : 's'}? ` : `Check ${sites.length.toLocaleString()} site${sites.length === 1 ? '' : 's'} without changing anything. `) +
+          (scope !== 'list' ? `Sites ${from}. ` : '') +
+          (scope !== 'list' && source.skipSubsites ? 'Site collections that have subsites are set aside (one small request each) for a later run. ' : '') +
           (action === 'remove' ? 'A site is never left without a site collection admin. ' : '') +
           (apply && action === 'remove' && self ? 'You are in the list: you will lose site collection admin rights on those sites (handled last on each site). ' : '') +
           `Up to ${perSite} request${perSite === 1 ? '' : 's'} per site, ${speed === 'gentle' ? 'one site at a time' : 'two sites at a time'}: roughly ${secs < 90 ? `${Math.max(1, Math.round(secs))} seconds` : secs < 5400 ? `${Math.round(secs / 60)} minutes` : `${(secs / 3600).toFixed(1)} hours`}. ` +
@@ -282,7 +293,7 @@ export const SiteAdminsBulkView: React.FC = () => {
       if (!ok) {
         return;
       }
-      const j: IAdminJob = { v: 1, id: String(Date.now()), action, apply, accounts, speed, next: 0, pending: [], rows: [], failed: [], started: Date.now(), saved: Date.now(), finished: false, total: sites.length };
+      const j: IAdminJob = { v: 1, id: String(Date.now()), action, apply, accounts, skipSubsites: scope !== 'list' && source.skipSubsites, setAside: [], from, speed, next: 0, pending: [], rows: [], failed: [], started: Date.now(), saved: Date.now(), finished: false, total: sites.length };
       sitesRef.current = sites;
       setStorageOk(saveAdminJob(j, sites));
       setJob(j);
@@ -313,8 +324,12 @@ export const SiteAdminsBulkView: React.FC = () => {
     // Only the sites where the preview found something to change.
     const urls: { [u: string]: boolean } = {};
     job.rows.filter((r) => r.changed).forEach((r) => (urls[r.siteUrl.toLowerCase()] = true));
-    const sites = sitesRef.current.filter((s) => urls[trimSlash(s.url).toLowerCase()]);
-    const j: IAdminJob = { ...job, id: String(Date.now()), apply: true, next: 0, pending: [], rows: [], failed: [], started: Date.now(), saved: Date.now(), finished: false, total: sites.length };
+    const changedSites = sitesRef.current.filter((s) => urls[trimSlash(s.url).toLowerCase()]);
+    // Sites set aside in the preview stay set aside (not processed) in this run.
+    const asideSites = (job.setAside || []).map((i) => sitesRef.current[i]).filter((s) => !!s);
+    const sites = changedSites.concat(asideSites);
+    const setAside = asideSites.map((_, k) => changedSites.length + k);
+    const j: IAdminJob = { ...job, id: String(Date.now()), apply: true, next: 0, pending: [], rows: [], failed: [], setAside, withSubsites: [], started: Date.now(), saved: Date.now(), finished: false, total: sites.length };
     sitesRef.current = sites;
     setStorageOk(saveAdminJob(j, sites));
     setJob(j);
@@ -329,6 +344,34 @@ export const SiteAdminsBulkView: React.FC = () => {
     job.failed = [];
     job.finished = false;
     await run(job);
+  };
+
+  /** The sites set aside for having subsites: processed now, into this same run. */
+  const processSetAside = async (): Promise<void> => {
+    if (!job || !job.setAside || !job.setAside.length) {
+      return;
+    }
+    const n = job.setAside.length;
+    const ok = await ctx.confirm({
+      title: job.apply ? (job.action === 'add' ? 'Add site collection admins' : 'Remove site collection admins') : 'Preview',
+      message: `${job.apply ? (job.action === 'add' ? 'Add' : 'Remove') + ' ' + job.accounts.map((a) => a.upn).join(', ') + ' on' : 'Check'} the ${n.toLocaleString()} site collection${n === 1 ? '' : 's'} set aside for having subsites? The results are added to this run.`,
+      confirmText: job.apply ? (job.action === 'add' ? 'Add admins' : 'Remove admins') : 'Run preview',
+      danger: job.apply && job.action === 'remove'
+    });
+    if (!ok) {
+      return;
+    }
+    job.withSubsites = (job.withSubsites || []).concat(job.setAside);
+    job.pending = job.pending.concat(job.setAside);
+    job.setAside = [];
+    job.finished = false;
+    await run(job);
+  };
+
+  const exportSetAside = (): void => {
+    if (job && job.setAside) {
+      downloadCsv('site-admins-sites-with-subsites.csv', ['Site URL', 'Site title'], job.setAside.map((i) => [sitesRef.current[i] ? sitesRef.current[i].url : '', sitesRef.current[i] ? sitesRef.current[i].title : '']));
+    }
   };
 
   const discard = async (): Promise<void> => {
@@ -434,6 +477,7 @@ export const SiteAdminsBulkView: React.FC = () => {
           <TextField label="Site addresses" placeholder={`${origin}/sites/finance\n${origin}/sites/hr`} multiline rows={5} value={siteList} onChange={(_, v) => setSiteList(v || '')} disabled={!canEdit} styles={{ root: { maxWidth: 620 } }} />
         )}
         {scope === 'filter' && <TextField label="Title or address contains" value={siteFilter} onChange={(_, v) => setSiteFilter(v || '')} disabled={!canEdit} styles={{ root: { maxWidth: 340 } }} />}
+        {scope !== 'list' && source.render(!canEdit, 'Skip site collections that have subsites (set them aside for a later run)')}
         <ChoiceGroup
           label="Speed"
           selectedKey={speed}
@@ -496,10 +540,27 @@ export const SiteAdminsBulkView: React.FC = () => {
               description={`Started ${formatDateTime(new Date(job.started))} · saved ${formatDateTime(new Date(job.saved))} · ${job.speed} speed${job.apply ? '' : ' · preview, nothing changed'}`}
               percentComplete={job.total ? processed / job.total : undefined}
             />
+            {!running && (job.setAside || []).length > 0 && (
+              <MessageBar
+                messageBarType={MessageBarType.info}
+                isMultiline
+                actions={
+                  <div className={styles.actions}>
+                    <PrimaryButton onClick={processSetAside}>{job.apply ? 'Process them now' : 'Preview them now'}</PrimaryButton>
+                    <DefaultButton onClick={exportSetAside}>Export the list</DefaultButton>
+                  </div>
+                }
+              >
+                {(job.setAside || []).length.toLocaleString()} site collection{(job.setAside || []).length === 1 ? ' was' : 's were'} set aside because {(job.setAside || []).length === 1 ? 'it has' : 'they have'} subsites. They are saved with this run: process them now or in a later session.
+              </MessageBar>
+            )}
             <div className={styles.statGrid} style={{ marginTop: 10 }}>
               <StatTile icon="CheckMark" label={job.apply ? 'Changed' : 'Would change'} value={count((r) => r.changed).toLocaleString()} tone="brand" onClick={() => setShow('changed')} />
               <StatTile icon="Info" label="Nothing to do" value={count((r) => !r.changed && !r.blocked && !r.error).toLocaleString()} sub={job.action === 'add' ? 'already admin' : 'not an admin'} onClick={() => setShow('nothing')} />
               <StatTile icon="Warning" label="Needs PowerShell" value={blockedCount.toLocaleString()} tone={blockedCount ? 'warning' : 'good'} sub="you are not admin there" onClick={() => setShow('blocked')} />
+              {(job.skipSubsites || (job.withSubsites || []).length > 0) && (
+                <StatTile icon="Org" label="Set aside: have subsites" value={(job.setAside || []).length.toLocaleString()} sub={(job.withSubsites || []).length ? `${(job.withSubsites || []).length.toLocaleString()} done later` : undefined} onClick={(job.setAside || []).length ? exportSetAside : undefined} />
+              )}
               <StatTile icon="ErrorBadge" label="Skipped or failed" value={(count((r) => r.error) + job.failed.length).toLocaleString()} tone={count((r) => r.error) + job.failed.length ? 'critical' : 'good'} onClick={() => setShow('error')} />
             </div>
           </Card>

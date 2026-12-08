@@ -36,7 +36,8 @@ import { hasScope } from '../../services/GraphApi';
 import styles from '../AdminCenter.module.scss';
 import { useAdmin } from '../shared/context';
 import { graphErrorText, useGraphScopes } from '../shared/graph';
-import { getInventory, setInventory } from '../shared/inventory';
+import { useSiteSource } from '../shared/siteSource';
+import { hasSubsites } from '../../services/siteSource';
 import { Card, Empty, Pill, StatTile, ViewHeader } from '../shared/ui';
 
 /** Pause between sites in gentle mode, on top of SPClient's own pacing. */
@@ -83,6 +84,7 @@ export const AccessReportView: React.FC = () => {
   const [siteFilter, setSiteFilter] = React.useState('');
   const [includeLibraries, setIncludeLibraries] = React.useState(true);
   const [speed, setSpeed] = React.useState<ScanSpeed>('gentle');
+  const source = useSiteSource();
 
   const saved = React.useMemo(() => loadJob(), []);
   const [job, setJob] = React.useState<IScanJob | undefined>(saved && saved.job);
@@ -92,7 +94,7 @@ export const AccessReportView: React.FC = () => {
   const [busy, setBusy] = React.useState<string | undefined>();
   const [message, setMessage] = React.useState<{ kind: MessageBarType; text: string } | undefined>();
   const [storageOk, setStorageOk] = React.useState(true);
-  const [show, setShow] = React.useState<'all' | 'Site' | 'Library'>('all');
+  const [show, setShow] = React.useState<'all' | 'Site' | 'Subsite' | 'Library'>('all');
   const [query, setQuery] = React.useState('');
   const runRef = React.useRef<{ stop: boolean; reason?: string }>({ stop: true });
   const jobRef = React.useRef<IScanJob | undefined>(job);
@@ -190,8 +192,14 @@ export const AccessReportView: React.FC = () => {
           j.next = i + 1;
         }
         try {
-          const rows = await scanner.scanSite(sites[i], j.principal, j.includeLibraries);
-          rows.forEach((r) => j.rows.push(r));
+          const withSubs = !!j.includeSubsites || (j.withSubsites || []).indexOf(i) >= 0;
+          if (j.skipSubsites && !withSubs && (await hasSubsites(ctx.client, sites[i].url))) {
+            // Has subsites: set aside for a later run (one small request).
+            j.setAside = (j.setAside || []).filter((x) => x !== i).concat(i);
+          } else {
+            const rows = await scanner.scanSite(sites[i], j.principal, j.includeLibraries, withSubs);
+            rows.forEach((r) => j.rows.push(r));
+          }
           failsInARow = 0;
         } catch (e) {
           if (e instanceof CancelledError) {
@@ -225,7 +233,7 @@ export const AccessReportView: React.FC = () => {
       if (token.reason) {
         setMessage({ kind: MessageBarType.warning, text: token.reason });
       } else if (j.finished) {
-        setMessage({ kind: MessageBarType.success, text: `Finished: ${j.rows.length.toLocaleString()} places with access across ${j.total.toLocaleString()} sites${j.failed.length ? `; ${j.failed.length} site${j.failed.length === 1 ? '' : 's'} could not be read (Retry failed)` : ''}.` });
+        setMessage({ kind: MessageBarType.success, text: `Finished: ${j.rows.length.toLocaleString()} places with access across ${j.total.toLocaleString()} sites${j.failed.length ? `; ${j.failed.length} site${j.failed.length === 1 ? '' : 's'} could not be read (Retry failed)` : ''}${(j.setAside || []).length ? `; ${(j.setAside || []).length} set aside because they have subsites (scan them when you are ready)` : ''}.` });
       } else {
         setMessage({ kind: MessageBarType.info, text: 'Stopped. Progress is saved: Resume carries on from here, even after closing the page.' });
       }
@@ -240,15 +248,8 @@ export const AccessReportView: React.FC = () => {
       if (!principal) {
         return;
       }
-      let inv = getInventory();
-      if (!inv) {
-        setBusy('Loading site collections…');
-        const r = await ctx.search.listSites(ctx.homeWebUrl, 100000, (n) => setBusy(`Loading site collections… ${n.toLocaleString()}`));
-        inv = { sites: r.sites, truncated: r.truncated, oneDriveHidden: r.oneDriveHidden, at: new Date() };
-        setInventory(inv);
-      }
-      const f = siteFilter.trim().toLowerCase();
-      const sites = inv.sites.filter((s) => s.manageable && (!f || (s.title + ' ' + s.url).toLowerCase().indexOf(f) >= 0)).map((s) => ({ url: s.url, title: s.title }));
+      const src = await source.load(siteFilter, setBusy);
+      const sites = src.sites;
       if (!sites.length) {
         setMessage({ kind: MessageBarType.warning, text: 'No sites match.' });
         return;
@@ -257,7 +258,8 @@ export const AccessReportView: React.FC = () => {
       const ok = await ctx.confirm({
         title: 'Scan for access',
         message:
-          `Check ${sites.length.toLocaleString()} sites for ${principal.label}${includeLibraries ? ', including their libraries' : ''}. ` +
+          `Check ${sites.length.toLocaleString()} sites (${src.from}) for ${principal.label}${includeLibraries ? ', including their libraries' : ''}. ` +
+          (source.skipSubsites ? 'Site collections that have subsites are set aside (one small request each) so you can scan them, with their subsites, in a later run. ' : '') +
           (principal.kind === 'user'
             ? `About ${includeLibraries ? 2 : 1} request${includeLibraries ? 's' : ''} per site, plus one per library with its own permissions. `
             : 'One request per site; a few more only where the group is found. ') +
@@ -268,7 +270,7 @@ export const AccessReportView: React.FC = () => {
       if (!ok) {
         return;
       }
-      const j: IScanJob = { v: 1, id: String(Date.now()), principal, includeLibraries, speed, next: 0, pending: [], rows: [], failed: [], started: Date.now(), saved: Date.now(), finished: false, total: sites.length };
+      const j: IScanJob = { v: 1, id: String(Date.now()), principal, includeLibraries, skipSubsites: source.skipSubsites, setAside: [], from: src.from, speed, next: 0, pending: [], rows: [], failed: [], started: Date.now(), saved: Date.now(), finished: false, total: sites.length };
       sitesRef.current = sites;
       setStorageOk(saveJob(j, sites));
       setJob(j);
@@ -289,6 +291,33 @@ export const AccessReportView: React.FC = () => {
     job.failed = [];
     job.finished = false;
     await run(job);
+  };
+
+  /** The sites set aside for having subsites: scanned now, with their subsites, into the same report. */
+  const scanSetAside = async (): Promise<void> => {
+    if (!job || !job.setAside || !job.setAside.length) {
+      return;
+    }
+    const n = job.setAside.length;
+    const ok = await ctx.confirm({
+      title: 'Scan the sites with subsites',
+      message: `Scan the ${n.toLocaleString()} site collection${n === 1 ? '' : 's'} set aside for having subsites, including every subsite${job.includeLibraries ? ' and its libraries' : ''}? The results are added to this report. Progress is saved, so you can stop and resume.`,
+      confirmText: 'Scan them'
+    });
+    if (!ok) {
+      return;
+    }
+    job.withSubsites = (job.withSubsites || []).concat(job.setAside);
+    job.pending = job.pending.concat(job.setAside);
+    job.setAside = [];
+    job.finished = false;
+    await run(job);
+  };
+
+  const exportSetAside = (): void => {
+    if (job && job.setAside) {
+      downloadCsv('access-scan-sites-with-subsites.csv', ['Site URL', 'Site title'], job.setAside.map((i) => [sitesRef.current[i] ? sitesRef.current[i].url : '', sitesRef.current[i] ? sitesRef.current[i].title : '']));
+    }
   };
 
   const discard = async (): Promise<void> => {
@@ -349,6 +378,14 @@ export const AccessReportView: React.FC = () => {
       onRender: (r: IAccessRow) =>
         r.object === 'Site' ? (
           <Pill kind="info">Whole site</Pill>
+        ) : r.object === 'Subsite' ? (
+          <span>
+            <Pill kind="info">Subsite</Pill>{' '}
+            <a href={r.url} target="_blank" rel="noopener noreferrer" className={styles.link}>
+              {r.title}
+            </a>{' '}
+            {r.unique && <Pill kind="warning">Own permissions</Pill>}
+          </span>
         ) : (
           <span>
             <a href={r.url} target="_blank" rel="noopener noreferrer" className={styles.link}>
@@ -429,6 +466,7 @@ export const AccessReportView: React.FC = () => {
             />
           </div>
         )}
+        {source.render(!canEdit, 'Skip site collections that have subsites (set them aside to scan, with their subsites, in a later run)')}
         <div className={styles.actions} style={{ marginTop: 10, alignItems: 'flex-end' }}>
           <TextField label="Only sites whose title or address contains (optional)" value={siteFilter} onChange={(_, v) => setSiteFilter(v || '')} disabled={!canEdit} styles={{ root: { width: 340 } }} />
           <Checkbox label="Include libraries" checked={includeLibraries} onChange={(_, v) => setIncludeLibraries(!!v)} disabled={!canEdit} />
@@ -487,13 +525,30 @@ export const AccessReportView: React.FC = () => {
           >
             <ProgressIndicator
               label={`${processed.toLocaleString()} of ${job.total.toLocaleString()} sites checked${running ? '' : job.finished ? ' (finished)' : ' (stopped)'}`}
-              description={`Started ${formatDateTime(new Date(job.started))} · saved ${formatDateTime(new Date(job.saved))} · ${job.speed === 'gentle' ? 'gentle' : 'normal'} speed${job.includeLibraries ? ' · with libraries' : ''}`}
+              description={`Started ${formatDateTime(new Date(job.started))} · saved ${formatDateTime(new Date(job.saved))} · ${job.speed === 'gentle' ? 'gentle' : 'normal'} speed${job.includeLibraries ? ' · with libraries' : ''}${job.from ? ` · sites ${job.from}` : ''}`}
               percentComplete={job.total ? processed / job.total : undefined}
             />
+            {!running && (job.setAside || []).length > 0 && (
+              <MessageBar
+                messageBarType={MessageBarType.info}
+                isMultiline
+                actions={
+                  <div className={styles.actions}>
+                    <PrimaryButton onClick={scanSetAside}>Scan them now (with subsites)</PrimaryButton>
+                    <DefaultButton onClick={exportSetAside}>Export the list</DefaultButton>
+                  </div>
+                }
+              >
+                {(job.setAside || []).length.toLocaleString()} site collection{(job.setAside || []).length === 1 ? ' was' : 's were'} set aside because {(job.setAside || []).length === 1 ? 'it has' : 'they have'} subsites. They are saved with this report: scan them now or in a later session, and the results are added here.
+              </MessageBar>
+            )}
             <div className={styles.statGrid} style={{ marginTop: 10 }}>
               <StatTile icon="Globe" label="Sites with access" value={rowsAll.filter((r) => r.object === 'Site').length.toLocaleString()} tone="brand" onClick={() => setShow('Site')} />
               <StatTile icon="Library" label="Libraries with access" value={rowsAll.filter((r) => r.object === 'Library').length.toLocaleString()} onClick={() => setShow('Library')} />
               <StatTile icon="Permissions" label="Libraries with own permissions" value={rowsAll.filter((r) => r.object === 'Library' && r.unique).length.toLocaleString()} />
+              {(job.skipSubsites || (job.withSubsites || []).length > 0) && (
+                <StatTile icon="Org" label="Set aside: have subsites" value={(job.setAside || []).length.toLocaleString()} sub={(job.withSubsites || []).length ? `${(job.withSubsites || []).length.toLocaleString()} scanned with subsites` : undefined} onClick={(job.setAside || []).length ? exportSetAside : undefined} />
+              )}
               <StatTile icon="Warning" label="Sites not read" value={job.failed.length.toLocaleString()} tone={job.failed.length ? 'warning' : 'good'} onClick={job.failed.length ? exportFailed : undefined} sub={job.failed.length ? 'click to export the list' : undefined} />
             </div>
           </Card>
@@ -505,10 +560,11 @@ export const AccessReportView: React.FC = () => {
                 <Dropdown
                   ariaLabel="Show"
                   selectedKey={show}
-                  onChange={(_, o) => o && setShow(o.key as 'all' | 'Site' | 'Library')}
+                  onChange={(_, o) => o && setShow(o.key as 'all' | 'Site' | 'Subsite' | 'Library')}
                   options={[
                     { key: 'all', text: 'Sites and libraries' },
                     { key: 'Site', text: 'Sites' },
+                    { key: 'Subsite', text: 'Subsites' },
                     { key: 'Library', text: 'Libraries' }
                   ]}
                   styles={{ root: { width: 180 } }}

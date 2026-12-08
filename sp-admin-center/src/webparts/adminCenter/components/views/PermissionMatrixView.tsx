@@ -45,7 +45,8 @@ import { parseSiteUrls } from '../../services/SiteAdminBulk';
 import styles from '../AdminCenter.module.scss';
 import { useAdmin } from '../shared/context';
 import { graphErrorText, useGraphScopes } from '../shared/graph';
-import { getInventory, setInventory } from '../shared/inventory';
+import { useSiteSource } from '../shared/siteSource';
+import { hasSubsites } from '../../services/siteSource';
 import { Card, Empty, Pill, StatTile, ViewHeader } from '../shared/ui';
 
 const GENTLE_PAUSE_MS = 500;
@@ -106,6 +107,7 @@ export const PermissionMatrixView: React.FC = () => {
   const [lists, setLists] = React.useState(true);
   const [noAccessRows, setNoAccessRows] = React.useState(false);
   const [speed, setSpeed] = React.useState<MatrixSpeed>('gentle');
+  const source = useSiteSource();
 
   const saved = React.useMemo(() => loadMatrixJob(), []);
   const [job, setJob] = React.useState<IMatrixJob | undefined>(saved && saved.job);
@@ -279,7 +281,16 @@ export const PermissionMatrixView: React.FC = () => {
           j.next = i + 1;
         }
         try {
-          const res = await scanner.scanSite(sites[i], j.principals, j.options, () => token.stop, (t) => mounted.current && setNow(t));
+          const later = (j.withSubsites || []).indexOf(i) >= 0;
+          if (j.skipSubsites && !later && (await hasSubsites(ctx.client, sites[i].url))) {
+            // Has subsites: set aside for a later run (one small request).
+            j.setAside = (j.setAside || []).filter((x) => x !== i).concat(i);
+            j.pending = j.pending.filter((x) => x !== i);
+            failsInARow = 0;
+            persist(false);
+            continue;
+          }
+          const res = await scanner.scanSite(sites[i], j.principals, later ? { ...j.options, subsites: true } : j.options, () => token.stop, (t) => mounted.current && setNow(t));
           // Written before the site counts as done, so a reload never loses a finished site.
           const ok = await saveSiteRows(j.id, i, res);
           if (!ok && mounted.current) {
@@ -323,7 +334,7 @@ export const PermissionMatrixView: React.FC = () => {
       } else if (j.finished) {
         setMessage({
           kind: j.failed.length ? MessageBarType.warning : MessageBarType.success,
-          text: `Finished: ${total.toLocaleString()} objects across ${j.total.toLocaleString()} site${j.total === 1 ? '' : 's'}${j.failed.length ? `; ${j.failed.length} site${j.failed.length === 1 ? '' : 's'} could not be read (Retry failed)` : ''}.`
+          text: `Finished: ${total.toLocaleString()} objects across ${j.total.toLocaleString()} site${j.total === 1 ? '' : 's'}${j.failed.length ? `; ${j.failed.length} site${j.failed.length === 1 ? '' : 's'} could not be read (Retry failed)` : ''}${(j.setAside || []).length ? `; ${(j.setAside || []).length} set aside because they have subsites` : ''}.`
         });
       } else {
         setMessage({ kind: MessageBarType.info, text: 'Stopped. Progress is saved: Resume carries on from here, even after closing the page (the site that was in progress is read again).' });
@@ -336,6 +347,7 @@ export const PermissionMatrixView: React.FC = () => {
     setBusy('Preparing…');
     try {
       let sites: SiteRef[];
+      let from = '';
       if (scope === 'this') {
         sites = [{ url: trimSlash(ctx.target.siteUrl), title: ctx.target.title }];
       } else if (scope === 'list') {
@@ -345,15 +357,9 @@ export const PermissionMatrixView: React.FC = () => {
           return;
         }
       } else {
-        let inv = getInventory();
-        if (!inv) {
-          setBusy('Loading site collections…');
-          const r = await ctx.search.listSites(ctx.homeWebUrl, 100000, (n) => setBusy(`Loading site collections… ${n.toLocaleString()}`));
-          inv = { sites: r.sites, truncated: r.truncated, oneDriveHidden: r.oneDriveHidden, at: new Date() };
-          setInventory(inv);
-        }
-        const f = scope === 'filter' ? siteFilter.trim().toLowerCase() : '';
-        sites = inv.sites.filter((s) => s.manageable && (!f || (s.title + ' ' + s.url).toLowerCase().indexOf(f) >= 0)).map((s) => ({ url: s.url, title: s.title }));
+        const src = await source.load(scope === 'filter' ? siteFilter : '', setBusy);
+        sites = src.sites;
+        from = src.from;
       }
       if (!sites.length) {
         setMessage({ kind: MessageBarType.warning, text: 'No sites match.' });
@@ -365,11 +371,14 @@ export const PermissionMatrixView: React.FC = () => {
       }
       const effective = principals.filter((p) => p.kind === 'user' && !p.groups);
       const options: IMatrixOptions = { subsites, lists, depth, noAccessRows };
+      const skip = (scope === 'filter' || scope === 'all') && source.skipSubsites;
       const ok = await ctx.confirm({
         title: 'Build the permission matrix',
         message:
           `Check ${principals.length} ${principals.length === 1 ? 'person or group' : 'people and groups'} on ${sites.length.toLocaleString()} site${sites.length === 1 ? '' : 's'}` +
           `${subsites ? ' and their subsites' : ''}, ${depth === 'lists' ? 'down to lists and libraries' : depth === 'unique' ? 'down to every folder, file and item with its own permissions' : 'down to every folder, file and item'}. ` +
+          (from ? `Sites ${from}. ` : '') +
+          (skip ? 'Site collections that have subsites are set aside (one small request each) to scan, with their subsites, in a later run. ' : '') +
           'One request per site, per list or library, per 5,000 items' +
           `${depth === 'lists' ? '' : ' and per object with its own permissions'}` +
           (effective.length ? `, plus one per such object for ${effective.length === 1 ? 'one person' : `${effective.length} people`} whose group memberships cannot be read` : '') +
@@ -380,7 +389,7 @@ export const PermissionMatrixView: React.FC = () => {
         return;
       }
       await clearMatrixJob();
-      const j: IMatrixJob = { v: 1, id: String(Date.now()), principals, options, speed, next: 0, pending: [], failed: [], started: Date.now(), saved: Date.now(), finished: false, total: sites.length };
+      const j: IMatrixJob = { v: 1, id: String(Date.now()), principals, options, skipSubsites: skip, setAside: [], from: from || undefined, speed, next: 0, pending: [], failed: [], started: Date.now(), saved: Date.now(), finished: false, total: sites.length };
       sitesRef.current = sites;
       resultsRef.current = {};
       setStorageOk(saveMatrixJob(j, sites));
@@ -404,6 +413,33 @@ export const PermissionMatrixView: React.FC = () => {
     job.failed = [];
     job.finished = false;
     await run(job);
+  };
+
+  /** The sites set aside for having subsites: scanned now, with their subsites, into this report. */
+  const scanSetAside = async (): Promise<void> => {
+    if (!job || !job.setAside || !job.setAside.length) {
+      return;
+    }
+    const n = job.setAside.length;
+    const ok = await ctx.confirm({
+      title: 'Scan the sites with subsites',
+      message: `Scan the ${n.toLocaleString()} site collection${n === 1 ? '' : 's'} set aside for having subsites, including every subsite? The results are added to this report. Progress is saved, so you can stop and resume.`,
+      confirmText: 'Scan them'
+    });
+    if (!ok) {
+      return;
+    }
+    job.withSubsites = (job.withSubsites || []).concat(job.setAside);
+    job.pending = job.pending.concat(job.setAside);
+    job.setAside = [];
+    job.finished = false;
+    await run(job);
+  };
+
+  const exportSetAside = (): void => {
+    if (job && job.setAside) {
+      downloadCsv('permission-matrix-sites-with-subsites.csv', ['Site URL', 'Site title'], job.setAside.map((i) => [sitesRef.current[i] ? sitesRef.current[i].url : '', sitesRef.current[i] ? sitesRef.current[i].title : '']));
+    }
   };
 
   const discard = async (): Promise<void> => {
@@ -630,6 +666,8 @@ export const PermissionMatrixView: React.FC = () => {
           <TextField label="Site addresses, one per line" multiline rows={4} value={siteList} onChange={(_, v) => setSiteList(v || '')} disabled={!canEdit} placeholder={`${origin}/sites/finance`} styles={{ root: { maxWidth: 560 } }} />
         )}
         {scope === 'filter' && <TextField label="Title or address contains" value={siteFilter} onChange={(_, v) => setSiteFilter(v || '')} disabled={!canEdit} styles={{ root: { width: 340 } }} />}
+        {(scope === 'filter' || scope === 'all') && source.render(!canEdit, 'Skip site collections that have subsites (set them aside to scan, with their subsites, in a later run)')}
+
         <ChoiceGroup
           label="Depth"
           selectedKey={depth}
@@ -718,10 +756,27 @@ export const PermissionMatrixView: React.FC = () => {
             <p className={styles.muted} style={{ fontSize: 12 }}>
               {job.principals.map((p) => p.label).join(' · ')}
             </p>
+            {!running && (job.setAside || []).length > 0 && (
+              <MessageBar
+                messageBarType={MessageBarType.info}
+                isMultiline
+                actions={
+                  <div className={styles.actions}>
+                    <PrimaryButton onClick={scanSetAside}>Scan them now (with subsites)</PrimaryButton>
+                    <DefaultButton onClick={exportSetAside}>Export the list</DefaultButton>
+                  </div>
+                }
+              >
+                {(job.setAside || []).length.toLocaleString()} site collection{(job.setAside || []).length === 1 ? ' was' : 's were'} set aside because {(job.setAside || []).length === 1 ? 'it has' : 'they have'} subsites. They are saved with this report: scan them now or in a later session, and the results are added here.
+              </MessageBar>
+            )}
             <div className={styles.statGrid} style={{ marginTop: 10 }}>
               <StatTile icon="Table" label="Objects in the report" value={allRows.length.toLocaleString()} tone="brand" onClick={() => { setShow('all'); setOnlyUnique(false); }} />
               <StatTile icon="Permissions" label="With own permissions" value={allRows.filter((r) => r.unique && r.type !== 'Site').length.toLocaleString()} onClick={() => setOnlyUnique(true)} />
               <StatTile icon="Page" label="Folders, files and items" value={allRows.filter((r) => r.type === 'Folder' || r.type === 'File' || r.type === 'Item').length.toLocaleString()} />
+              {(job.skipSubsites || (job.withSubsites || []).length > 0) && (
+                <StatTile icon="Org" label="Set aside: have subsites" value={(job.setAside || []).length.toLocaleString()} sub={(job.withSubsites || []).length ? `${(job.withSubsites || []).length.toLocaleString()} scanned with subsites` : undefined} onClick={(job.setAside || []).length ? exportSetAside : undefined} />
+              )}
               <StatTile icon="Warning" label="Sites not read" value={job.failed.length.toLocaleString()} tone={job.failed.length ? 'warning' : 'good'} onClick={job.failed.length ? exportFailed : undefined} sub={job.failed.length ? 'click to export the list' : undefined} />
             </div>
             {effectiveNote && (
