@@ -1,5 +1,6 @@
 import { HttpError, odataString, rowsOf, SPClient, trimSlash } from '../core/SPClient';
 import { permissionLevel, toLogin } from './AdminApi';
+import { dropRecords, loadJobRecord, saveJobRecord } from './jobStore';
 
 /**
  * "Where does this person / group have access?" across many sites, one site at a time.
@@ -284,6 +285,8 @@ export interface IScanJob {
   withSubsites?: number[];
   /** Where the site list came from (shown in the UI). */
   from?: string;
+  /** Carry on by itself when the page is opened again (it was interrupted, not stopped by you). */
+  autoResume?: boolean;
   speed: ScanSpeed;
   /** Index of the next site to start. */
   next: number;
@@ -300,41 +303,18 @@ export interface IScanJob {
 const JOB_KEY = 'spAdminCenter.accessScan.job.v1';
 const SITES_KEY = 'spAdminCenter.accessScan.sites.v1';
 
-/** The saved job and its site list (kept apart: the list is written once, the job often). */
-export function loadJob(): { job: IScanJob; sites: Array<{ url: string; title: string }> } | undefined {
-  try {
-    const job = JSON.parse(window.localStorage.getItem(JOB_KEY) || 'null') as IScanJob | null;
-    const sites = JSON.parse(window.localStorage.getItem(SITES_KEY) || 'null') as Array<[string, string]> | null;
-    if (!job || job.v !== 1 || !sites || sites.length !== job.total) {
-      return undefined;
-    }
-    return { job, sites: sites.map(([url, title]) => ({ url, title })) };
-  } catch {
-    return undefined;
-  }
+/** The saved job and its site list (IndexedDB; older versions saved in localStorage are still read). */
+export function loadJob(): Promise<{ job: IScanJob; sites: Array<{ url: string; title: string }> } | undefined> {
+  return loadJobRecord<IScanJob>(JOB_KEY, SITES_KEY);
 }
 
 /** false when the browser refused (private mode, storage full): the scan continues, but cannot resume after a reload. */
-export function saveJob(job: IScanJob, sites?: Array<{ url: string; title: string }>): boolean {
-  try {
-    if (sites) {
-      window.localStorage.setItem(SITES_KEY, JSON.stringify(sites.map((s) => [s.url, s.title])));
-    }
-    job.saved = Date.now();
-    window.localStorage.setItem(JOB_KEY, JSON.stringify(job));
-    return true;
-  } catch {
-    return false;
-  }
+export function saveJob(job: IScanJob, sites?: Array<{ url: string; title: string }>): Promise<boolean> {
+  return saveJobRecord(JOB_KEY, SITES_KEY, job, sites);
 }
 
-export function clearJob(): void {
-  try {
-    window.localStorage.removeItem(JOB_KEY);
-    window.localStorage.removeItem(SITES_KEY);
-  } catch {
-    /* nothing saved */
-  }
+export function clearJob(): Promise<void> {
+  return dropRecords([JOB_KEY, SITES_KEY]);
 }
 
 /** The queue of site indexes still to do: interrupted ones first, then the rest. */

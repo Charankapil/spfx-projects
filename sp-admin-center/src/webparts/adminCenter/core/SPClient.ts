@@ -1,4 +1,5 @@
 import { ISPHttpClientOptions, ODataVersion, SPHttpClient, SPHttpClientConfiguration, SPHttpClientResponse } from '@microsoft/sp-http';
+import { later, sleep } from './timer';
 
 /**
  * The single door to SharePoint for the whole solution.
@@ -81,7 +82,7 @@ export class SPClient {
   private queue: Array<{ generation: number; run: () => void; reject: (e: Error) => void }> = [];
   private lastStart = 0;
   private pausedUntil = 0;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private timer: (() => void) | undefined;
   private generation = 0;
   private cache: { [key: string]: ICacheEntry } = {};
   private inflight: { [key: string]: Promise<unknown> | undefined } = {};
@@ -164,7 +165,8 @@ export class SPClient {
       const now = Date.now();
       const wait = Math.max(this.pausedUntil - now, this.lastStart + MIN_GAP_MS - now, 0);
       if (wait > 0) {
-        this.timer = setTimeout(() => {
+        // A worker-backed timer: keeps pace when the tab is in the background.
+        this.timer = later(() => {
           this.timer = undefined;
           this.pump();
         }, wait);
@@ -186,7 +188,7 @@ export class SPClient {
   }
 
   private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+    return sleep(ms);
   }
 
   private retryAfterMs(header: string | null, attempt: number): number {

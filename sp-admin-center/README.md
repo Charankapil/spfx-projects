@@ -83,8 +83,9 @@ Everything goes through one client (`core/SPClient.ts`):
   exponential back-off and jitter if absent), and retries at most 4 times.
   `RateLimit-*` headers, when SharePoint sends them, slow the queue down early.
   The header shows a live "SharePoint asked us to slow down" notice.
-- **Nothing runs in the background.** No polling, no timers that call SharePoint;
-  every request starts from a click or from opening a view.
+- **Nothing runs in the background** except a scan you started. No polling; the only
+  timed request is the once-a-minute "is SharePoint answering again?" check (one tiny
+  request) while a scan is paused by a lost sign-in or connection.
 - Counts and top-N lists (file types, stale files, largest files, site inventory)
   are **single search-index queries**. The tool never enumerates items or files.
 - Paged reads have hard caps (5,000 users, 5,000 sites, 300 recycle-bin items,
@@ -93,6 +94,25 @@ Everything goes through one client (`core/SPClient.ts`):
 - GET responses are cached for 5 minutes and identical in-flight requests are
   shared, so switching views never repeats a call. A write clears the cache.
 - Requests to any origin other than the tenant the page is on are refused.
+
+## Long scans (Access report, Permission matrix, Site admins bulk)
+
+Scans run in your browser tab with your sign-in, so they are built to survive being left alone:
+
+- **Saved in IndexedDB** (hundreds of MB available), not localStorage (5 MB): a scan of
+  thousands of sites can always be resumed, even after closing the browser.
+- **A lost sign-in or connection pauses the scan, it does not fail the sites.** When a
+  site errors, the home site is asked too; if it does not answer either, the site stays
+  to do and the scan waits. Every minute the page tries to renew the sign-in silently
+  (single sign-on in a hidden frame) and carries on by itself once SharePoint answers.
+- **Carries on when the page is opened again**, unless you pressed Stop.
+- **Background tabs keep pace:** waits use a worker timer (not slowed to once a minute in
+  hidden tabs) and the tab holds a Web Lock while scanning, so Edge/Chrome do not freeze it.
+
+For runs on a server: disconnect the remote desktop session instead of signing out, and
+add your SharePoint address under Edge *Settings > System and performance > Never put
+these sites to sleep*. A sign-in that expires under your organisation's policy cannot be
+extended by the page; sign in again (in any tab) and the scan carries on by itself.
 
 ## Storage growth tracking
 

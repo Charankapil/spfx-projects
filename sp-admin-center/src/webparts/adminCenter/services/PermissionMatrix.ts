@@ -1,5 +1,7 @@
 import { CancelledError, entityOf, HttpError, nextLinkOf, odataString, rowsOf, SPClient, trimSlash } from '../core/SPClient';
 import { permissionLevel, toLogin } from './AdminApi';
+import { dropRecords, idbRequest, loadJobRecord, MATRIX_ROWS, openDb, saveJobRecord } from './jobStore';
+import { sleep } from '../core/timer';
 
 /**
  * Permission matrix: for up to 10 people and groups, the access each one has on every site,
@@ -243,7 +245,7 @@ export class PermissionMatrixScanner {
         throw new CancelledError();
       }
       if (this.pauseMs) {
-        await new Promise((r) => setTimeout(r, this.pauseMs));
+        await sleep(this.pauseMs);
       }
       return this.client.get(url, { cacheTtlMs: 0 });
     };
@@ -512,6 +514,8 @@ export interface IMatrixJob {
   withSubsites?: number[];
   /** Where the site list came from. */
   from?: string;
+  /** Carry on by itself when the page is opened again (it was interrupted, not stopped by you). */
+  autoResume?: boolean;
   started: number;
   saved: number;
   finished: boolean;
@@ -520,33 +524,14 @@ export interface IMatrixJob {
 
 const JOB_KEY = 'spAdminCenter.matrix.job.v1';
 const SITES_KEY = 'spAdminCenter.matrix.sites.v1';
-const DB_NAME = 'spAdminCenter';
-const STORE = 'matrixRows';
+const STORE = MATRIX_ROWS;
 
-export function loadMatrixJob(): { job: IMatrixJob; sites: Array<{ url: string; title: string }> } | undefined {
-  try {
-    const job = JSON.parse(window.localStorage.getItem(JOB_KEY) || 'null') as IMatrixJob | null;
-    const sites = JSON.parse(window.localStorage.getItem(SITES_KEY) || 'null') as Array<[string, string]> | null;
-    if (!job || job.v !== 1 || !sites || sites.length !== job.total) {
-      return undefined;
-    }
-    return { job, sites: sites.map(([url, title]) => ({ url, title })) };
-  } catch {
-    return undefined;
-  }
+export function loadMatrixJob(): Promise<{ job: IMatrixJob; sites: Array<{ url: string; title: string }> } | undefined> {
+  return loadJobRecord<IMatrixJob>(JOB_KEY, SITES_KEY);
 }
 
-export function saveMatrixJob(job: IMatrixJob, sites?: Array<{ url: string; title: string }>): boolean {
-  try {
-    if (sites) {
-      window.localStorage.setItem(SITES_KEY, JSON.stringify(sites.map((s) => [s.url, s.title])));
-    }
-    job.saved = Date.now();
-    window.localStorage.setItem(JOB_KEY, JSON.stringify(job));
-    return true;
-  } catch {
-    return false;
-  }
+export function saveMatrixJob(job: IMatrixJob, sites?: Array<{ url: string; title: string }>): Promise<boolean> {
+  return saveJobRecord(JOB_KEY, SITES_KEY, job, sites);
 }
 
 export function remainingMatrix(job: IMatrixJob): number[] {
@@ -557,37 +542,8 @@ export function remainingMatrix(job: IMatrixJob): number[] {
   return out;
 }
 
-function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof indexedDB === 'undefined') {
-      reject(new Error('No IndexedDB'));
-      return;
-    }
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => {
-      if (!req.result.objectStoreNames.contains(STORE)) {
-        req.result.createObjectStore(STORE);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-    req.onblocked = () => reject(new Error('IndexedDB blocked'));
-  });
-}
-
-async function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T> | undefined): Promise<T | undefined> {
-  const db = await openDb();
-  try {
-    return await new Promise<T | undefined>((resolve, reject) => {
-      const t = db.transaction(STORE, mode);
-      const r = fn(t.objectStore(STORE));
-      t.oncomplete = () => resolve(r ? r.result : undefined);
-      t.onerror = () => reject(t.error);
-      t.onabort = () => reject(t.error);
-    });
-  } finally {
-    db.close();
-  }
+function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T> | undefined): Promise<T | undefined> {
+  return idbRequest(STORE, mode, fn);
 }
 
 export interface ISiteResult {
@@ -634,14 +590,9 @@ export async function loadSiteRows(jobId: string): Promise<{ [i: number]: ISiteR
 }
 
 export async function clearMatrixJob(): Promise<void> {
+  await dropRecords([JOB_KEY, SITES_KEY]);
   try {
-    window.localStorage.removeItem(JOB_KEY);
-    window.localStorage.removeItem(SITES_KEY);
-  } catch {
-    /* nothing saved */
-  }
-  try {
-    await tx('readwrite', (s) => s.clear());
+    await tx('readwrite', (st) => st.clear());
   } catch {
     /* nothing saved */
   }

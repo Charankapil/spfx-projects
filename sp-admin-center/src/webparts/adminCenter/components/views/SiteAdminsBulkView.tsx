@@ -38,6 +38,9 @@ import {
 import styles from '../AdminCenter.module.scss';
 import { useAdmin } from '../shared/context';
 import { graphErrorText, useGraphScopes } from '../shared/graph';
+import { useAutoResume } from '../shared/useAutoResume';
+import { lostSession, SESSION_PAUSE } from '../../services/session';
+import { keepAwake, sleep } from '../../core/timer';
 import { useSiteSource } from '../shared/siteSource';
 import { hasSubsites } from '../../services/siteSource';
 import { Card, Empty, Pill, StatTile, ViewHeader } from '../shared/ui';
@@ -80,9 +83,10 @@ export const SiteAdminsBulkView: React.FC = () => {
   const [speed, setSpeed] = React.useState<'gentle' | 'normal'>('gentle');
   const source = useSiteSource();
 
-  const saved = React.useMemo(() => loadAdminJob(), []);
-  const [job, setJob] = React.useState<IAdminJob | undefined>(saved && saved.job);
-  const sitesRef = React.useRef<SiteRef[]>(saved ? saved.sites : []);
+  const [job, setJob] = React.useState<IAdminJob | undefined>();
+  const sitesRef = React.useRef<SiteRef[]>([]);
+  const [loadingSaved, setLoadingSaved] = React.useState(true);
+  const [waiting, setWaiting] = React.useState(false);
   const [, setTick] = React.useState(0);
   const [running, setRunning] = React.useState(false);
   const [busy, setBusy] = React.useState<string | undefined>();
@@ -90,7 +94,7 @@ export const SiteAdminsBulkView: React.FC = () => {
   const [storageOk, setStorageOk] = React.useState(true);
   const [show, setShow] = React.useState<Show>('all');
   const [query, setQuery] = React.useState('');
-  const runRef = React.useRef<{ stop: boolean; reason?: string }>({ stop: true });
+  const runRef = React.useRef<{ stop: boolean; reason?: string; user?: boolean }>({ stop: true });
   const jobRef = React.useRef<IAdminJob | undefined>(job);
   jobRef.current = job;
   const mounted = React.useRef(true);
@@ -108,6 +112,20 @@ export const SiteAdminsBulkView: React.FC = () => {
       onUnload();
       window.removeEventListener('beforeunload', onUnload);
     };
+  }, []);
+
+  // The saved job comes back from IndexedDB; an interrupted run carries on by itself.
+  React.useEffect(() => {
+    loadAdminJob()
+      .then((saved) => {
+        if (saved && mounted.current && !jobRef.current) {
+          sitesRef.current = saved.sites;
+          setJob(saved.job);
+          setWaiting(!!saved.job.autoResume && !saved.job.finished);
+        }
+      })
+      .catch(() => undefined)
+      .then(() => mounted.current && setLoadingSaved(false));
   }, []);
 
   /** The signed-in admin's exact login, so "yourself" is recognised even when e-mail and UPN differ. */
@@ -152,9 +170,18 @@ export const SiteAdminsBulkView: React.FC = () => {
     return out;
   };
 
+  // Paused by a lost sign-in or connection, or interrupted by leaving the page: carry on when SharePoint answers.
+  useAutoResume(ctx.client, ctx.homeWebUrl, waiting && !running && !!job && !job.finished, () => {
+    if (jobRef.current && !jobRef.current.finished) {
+      void run(jobRef.current);
+    }
+  });
+
   const run = async (j: IAdminJob): Promise<void> => {
     const sites = sitesRef.current;
-    const token = { stop: false, reason: undefined as string | undefined };
+    const token = { stop: false, reason: undefined as string | undefined, session: false, user: false };
+    setWaiting(false);
+    j.autoResume = true;
     runRef.current = token;
     setRunning(true);
     setMessage(undefined);
@@ -166,10 +193,11 @@ export const SiteAdminsBulkView: React.FC = () => {
     const persist = (force: boolean): void => {
       if (force || Date.now() - lastSave > SAVE_EVERY_MS) {
         lastSave = Date.now();
-        const ok = saveAdminJob(j);
-        if (mounted.current) {
-          setStorageOk(ok);
-        }
+        void saveAdminJob(j).then((ok) => {
+          if (mounted.current) {
+            setStorageOk(ok);
+          }
+        });
       }
       if (mounted.current) {
         setTick((t) => t + 1);
@@ -208,6 +236,13 @@ export const SiteAdminsBulkView: React.FC = () => {
             persist(true);
             return;
           }
+          if (await lostSession(ctx.client, ctx.homeWebUrl, e)) {
+            // The sign-in or the connection is gone, not this site: it stays to do, and the run waits.
+            token.stop = true;
+            token.session = true;
+            persist(true);
+            return;
+          }
           const err = ((e as Error).message || String(e)).substring(0, 140);
           j.failed = j.failed.filter((f) => f.i !== i).concat({ i, error: err });
           failsInARow++;
@@ -219,18 +254,24 @@ export const SiteAdminsBulkView: React.FC = () => {
         j.pending = j.pending.filter((x) => x !== i);
         persist(false);
         if (j.speed === 'gentle' && !token.stop) {
-          await new Promise((r) => setTimeout(r, GENTLE_PAUSE_MS));
+          await sleep(GENTLE_PAUSE_MS);
         }
       }
     };
-    await Promise.all(j.speed === 'gentle' ? [worker()] : [worker(), worker()]);
+    // Holding a lock keeps the browser from freezing a background tab while the scan runs.
+    await keepAwake('siteAdmins', () => Promise.all(j.speed === 'gentle' ? [worker()] : [worker(), worker()]));
     j.finished = !queue.length && !j.pending.length;
+    // Carries on by itself (on reconnect, or when the page is opened again) unless finished or stopped by you.
+    j.autoResume = !j.finished && !token.user && (token.session || !token.reason);
     persist(true);
     if (mounted.current) {
       setRunning(false);
       const changed = j.rows.filter((r) => r.changed).length;
       const blocked = j.rows.filter((r) => r.blocked).length;
-      if (token.reason) {
+      if (token.session) {
+        setMessage({ kind: MessageBarType.warning, text: SESSION_PAUSE });
+        setWaiting(true);
+      } else if (token.reason) {
         setMessage({ kind: MessageBarType.warning, text: token.reason });
       } else if (j.finished) {
         setMessage({
@@ -295,7 +336,7 @@ export const SiteAdminsBulkView: React.FC = () => {
       }
       const j: IAdminJob = { v: 1, id: String(Date.now()), action, apply, accounts, skipSubsites: scope !== 'list' && source.skipSubsites, setAside: [], from, speed, next: 0, pending: [], rows: [], failed: [], started: Date.now(), saved: Date.now(), finished: false, total: sites.length };
       sitesRef.current = sites;
-      setStorageOk(saveAdminJob(j, sites));
+      setStorageOk(await saveAdminJob(j, sites));
       setJob(j);
       setBusy(undefined);
       await run(j);
@@ -331,7 +372,7 @@ export const SiteAdminsBulkView: React.FC = () => {
     const setAside = asideSites.map((_, k) => changedSites.length + k);
     const j: IAdminJob = { ...job, id: String(Date.now()), apply: true, next: 0, pending: [], rows: [], failed: [], setAside, withSubsites: [], started: Date.now(), saved: Date.now(), finished: false, total: sites.length };
     sitesRef.current = sites;
-    setStorageOk(saveAdminJob(j, sites));
+    setStorageOk(await saveAdminJob(j, sites));
     setJob(j);
     await run(j);
   };
@@ -377,7 +418,7 @@ export const SiteAdminsBulkView: React.FC = () => {
   const discard = async (): Promise<void> => {
     const ok = await ctx.confirm({ title: 'Discard', message: 'Remove the saved progress and results of this run from this browser? Export first if you need them.', confirmText: 'Discard', danger: true });
     if (ok) {
-      clearAdminJob();
+      await clearAdminJob();
       setJob(undefined);
       sitesRef.current = [];
       setMessage(undefined);
@@ -425,7 +466,7 @@ export const SiteAdminsBulkView: React.FC = () => {
     }
   ];
 
-  const canEdit = !running && !busy;
+  const canEdit = !running && !busy && !loadingSaved;
   const formOk = !!accountsText.trim() && (scope !== 'list' || !!siteList.trim()) && (scope !== 'filter' || !!siteFilter.trim());
   return (
     <div className={styles.view}>
@@ -515,6 +556,7 @@ export const SiteAdminsBulkView: React.FC = () => {
                   <DefaultButton
                     iconProps={{ iconName: 'Pause' }}
                     onClick={() => {
+                      runRef.current.user = true;
                       runRef.current.stop = true;
                     }}
                   >

@@ -36,6 +36,9 @@ import { hasScope } from '../../services/GraphApi';
 import styles from '../AdminCenter.module.scss';
 import { useAdmin } from '../shared/context';
 import { graphErrorText, useGraphScopes } from '../shared/graph';
+import { useAutoResume } from '../shared/useAutoResume';
+import { lostSession, SESSION_PAUSE } from '../../services/session';
+import { keepAwake, sleep } from '../../core/timer';
 import { useSiteSource } from '../shared/siteSource';
 import { hasSubsites } from '../../services/siteSource';
 import { Card, Empty, Pill, StatTile, ViewHeader } from '../shared/ui';
@@ -86,9 +89,10 @@ export const AccessReportView: React.FC = () => {
   const [speed, setSpeed] = React.useState<ScanSpeed>('gentle');
   const source = useSiteSource();
 
-  const saved = React.useMemo(() => loadJob(), []);
-  const [job, setJob] = React.useState<IScanJob | undefined>(saved && saved.job);
-  const sitesRef = React.useRef<SiteRef[]>(saved ? saved.sites : []);
+  const [job, setJob] = React.useState<IScanJob | undefined>();
+  const sitesRef = React.useRef<SiteRef[]>([]);
+  const [loadingSaved, setLoadingSaved] = React.useState(true);
+  const [waiting, setWaiting] = React.useState(false);
   const [, setTick] = React.useState(0);
   const [running, setRunning] = React.useState(false);
   const [busy, setBusy] = React.useState<string | undefined>();
@@ -96,7 +100,7 @@ export const AccessReportView: React.FC = () => {
   const [storageOk, setStorageOk] = React.useState(true);
   const [show, setShow] = React.useState<'all' | 'Site' | 'Subsite' | 'Library'>('all');
   const [query, setQuery] = React.useState('');
-  const runRef = React.useRef<{ stop: boolean; reason?: string }>({ stop: true });
+  const runRef = React.useRef<{ stop: boolean; reason?: string; user?: boolean }>({ stop: true });
   const jobRef = React.useRef<IScanJob | undefined>(job);
   jobRef.current = job;
   const mounted = React.useRef(true);
@@ -115,6 +119,20 @@ export const AccessReportView: React.FC = () => {
       onUnload();
       window.removeEventListener('beforeunload', onUnload);
     };
+  }, []);
+
+  // The saved job comes back from IndexedDB; an interrupted run carries on by itself.
+  React.useEffect(() => {
+    loadJob()
+      .then((saved) => {
+        if (saved && mounted.current && !jobRef.current) {
+          sitesRef.current = saved.sites;
+          setJob(saved.job);
+          setWaiting(!!saved.job.autoResume && !saved.job.finished);
+        }
+      })
+      .catch(() => undefined)
+      .then(() => mounted.current && setLoadingSaved(false));
   }, []);
 
   const resolvePrincipal = async (): Promise<IScanPrincipal | undefined> => {
@@ -159,9 +177,18 @@ export const AccessReportView: React.FC = () => {
   };
 
   /** Runs (or resumes) the saved job until it is finished, stopped or paused by errors. */
+  // Paused by a lost sign-in or connection, or interrupted by leaving the page: carry on when SharePoint answers.
+  useAutoResume(ctx.client, ctx.homeWebUrl, waiting && !running && !!job && !job.finished, () => {
+    if (jobRef.current && !jobRef.current.finished) {
+      void run(jobRef.current);
+    }
+  });
+
   const run = async (j: IScanJob): Promise<void> => {
     const sites = sitesRef.current;
-    const token = { stop: false, reason: undefined as string | undefined };
+    const token = { stop: false, reason: undefined as string | undefined, session: false, user: false };
+    setWaiting(false);
+    j.autoResume = true;
     runRef.current = token;
     setRunning(true);
     setMessage(undefined);
@@ -172,10 +199,11 @@ export const AccessReportView: React.FC = () => {
     const persist = (force: boolean): void => {
       if (force || Date.now() - lastSave > SAVE_EVERY_MS) {
         lastSave = Date.now();
-        const ok = saveJob(j);
-        if (mounted.current) {
-          setStorageOk(ok);
-        }
+        void saveJob(j).then((ok) => {
+          if (mounted.current) {
+            setStorageOk(ok);
+          }
+        });
       }
       if (mounted.current) {
         setTick((t) => t + 1);
@@ -208,6 +236,13 @@ export const AccessReportView: React.FC = () => {
             persist(true);
             return;
           }
+          if (await lostSession(ctx.client, ctx.homeWebUrl, e)) {
+            // The sign-in or the connection is gone, not this site: it stays to do, and the run waits.
+            token.stop = true;
+            token.session = true;
+            persist(true);
+            return;
+          }
           const err = scanError(e);
           j.failed.push({ i, error: err });
           // "No access" is about that one site; anything else in a row suggests the connection.
@@ -220,17 +255,23 @@ export const AccessReportView: React.FC = () => {
         j.pending = j.pending.filter((x) => x !== i);
         persist(false);
         if (j.speed === 'gentle' && !token.stop) {
-          await new Promise((r) => setTimeout(r, GENTLE_PAUSE_MS));
+          await sleep(GENTLE_PAUSE_MS);
         }
       }
     };
-    await Promise.all(j.speed === 'gentle' ? [worker()] : [worker(), worker()]);
+    // Holding a lock keeps the browser from freezing a background tab while the scan runs.
+    await keepAwake('access', () => Promise.all(j.speed === 'gentle' ? [worker()] : [worker(), worker()]));
     j.finished = !queue.length && !j.pending.length;
+    // Carries on by itself (on reconnect, or when the page is opened again) unless finished or stopped by you.
+    j.autoResume = !j.finished && !token.user && (token.session || !token.reason);
     persist(true);
     ctx.log('Access report', `${j.principal.label}: ${j.next - j.pending.length} of ${j.total} sites, ${j.rows.length} places with access`, true);
     if (mounted.current) {
       setRunning(false);
-      if (token.reason) {
+      if (token.session) {
+        setMessage({ kind: MessageBarType.warning, text: SESSION_PAUSE });
+        setWaiting(true);
+      } else if (token.reason) {
         setMessage({ kind: MessageBarType.warning, text: token.reason });
       } else if (j.finished) {
         setMessage({ kind: MessageBarType.success, text: `Finished: ${j.rows.length.toLocaleString()} places with access across ${j.total.toLocaleString()} sites${j.failed.length ? `; ${j.failed.length} site${j.failed.length === 1 ? '' : 's'} could not be read (Retry failed)` : ''}${(j.setAside || []).length ? `; ${(j.setAside || []).length} set aside because they have subsites (scan them when you are ready)` : ''}.` });
@@ -272,7 +313,7 @@ export const AccessReportView: React.FC = () => {
       }
       const j: IScanJob = { v: 1, id: String(Date.now()), principal, includeLibraries, skipSubsites: source.skipSubsites, setAside: [], from: src.from, speed, next: 0, pending: [], rows: [], failed: [], started: Date.now(), saved: Date.now(), finished: false, total: sites.length };
       sitesRef.current = sites;
-      setStorageOk(saveJob(j, sites));
+      setStorageOk(await saveJob(j, sites));
       setJob(j);
       setBusy(undefined);
       await run(j);
@@ -323,7 +364,7 @@ export const AccessReportView: React.FC = () => {
   const discard = async (): Promise<void> => {
     const ok = await ctx.confirm({ title: 'Discard the scan', message: 'Remove the saved progress and results of this scan from this browser? Export first if you need them.', confirmText: 'Discard', danger: true });
     if (ok) {
-      clearJob();
+      await clearJob();
       setJob(undefined);
       sitesRef.current = [];
       setMessage(undefined);
@@ -399,7 +440,7 @@ export const AccessReportView: React.FC = () => {
     { key: 'h', name: 'How', minWidth: 180, isResizable: true, onRender: (r: IAccessRow) => r.how }
   ];
 
-  const canEdit = !running && !busy;
+  const canEdit = !running && !busy && !loadingSaved;
   return (
     <div className={styles.view}>
       <ViewHeader title="Access report" hint="Every site and library a person or a group can reach, with the access level and how they get it. Saves its progress so it can resume." />
@@ -508,6 +549,7 @@ export const AccessReportView: React.FC = () => {
                   <DefaultButton
                     iconProps={{ iconName: 'Pause' }}
                     onClick={() => {
+                      runRef.current.user = true;
                       runRef.current.stop = true;
                     }}
                   >

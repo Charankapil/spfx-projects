@@ -1,4 +1,5 @@
 import { entityOf, HttpError, rowsOf, SPClient, trimSlash } from '../core/SPClient';
+import { dropRecords, loadJobRecord, saveJobRecord } from './jobStore';
 import { AdminApi, toLogin } from './AdminApi';
 
 /**
@@ -228,6 +229,8 @@ export interface IAdminJob {
   withSubsites?: number[];
   /** Where the site list came from. */
   from?: string;
+  /** Carry on by itself when the page is opened again (it was interrupted, not stopped by you). */
+  autoResume?: boolean;
   started: number;
   saved: number;
   finished: boolean;
@@ -237,39 +240,16 @@ export interface IAdminJob {
 const JOB_KEY = 'spAdminCenter.siteAdmins.job.v1';
 const SITES_KEY = 'spAdminCenter.siteAdmins.sites.v1';
 
-export function loadAdminJob(): { job: IAdminJob; sites: Array<{ url: string; title: string }> } | undefined {
-  try {
-    const job = JSON.parse(window.localStorage.getItem(JOB_KEY) || 'null') as IAdminJob | null;
-    const sites = JSON.parse(window.localStorage.getItem(SITES_KEY) || 'null') as Array<[string, string]> | null;
-    if (!job || job.v !== 1 || !sites || sites.length !== job.total) {
-      return undefined;
-    }
-    return { job, sites: sites.map(([url, title]) => ({ url, title })) };
-  } catch {
-    return undefined;
-  }
+export function loadAdminJob(): Promise<{ job: IAdminJob; sites: Array<{ url: string; title: string }> } | undefined> {
+  return loadJobRecord<IAdminJob>(JOB_KEY, SITES_KEY);
 }
 
-export function saveAdminJob(job: IAdminJob, sites?: Array<{ url: string; title: string }>): boolean {
-  try {
-    if (sites) {
-      window.localStorage.setItem(SITES_KEY, JSON.stringify(sites.map((s) => [s.url, s.title])));
-    }
-    job.saved = Date.now();
-    window.localStorage.setItem(JOB_KEY, JSON.stringify(job));
-    return true;
-  } catch {
-    return false;
-  }
+export function saveAdminJob(job: IAdminJob, sites?: Array<{ url: string; title: string }>): Promise<boolean> {
+  return saveJobRecord(JOB_KEY, SITES_KEY, job, sites);
 }
 
-export function clearAdminJob(): void {
-  try {
-    window.localStorage.removeItem(JOB_KEY);
-    window.localStorage.removeItem(SITES_KEY);
-  } catch {
-    /* nothing saved */
-  }
+export function clearAdminJob(): Promise<void> {
+  return dropRecords([JOB_KEY, SITES_KEY]);
 }
 
 export function remainingAdmin(job: IAdminJob): number[] {

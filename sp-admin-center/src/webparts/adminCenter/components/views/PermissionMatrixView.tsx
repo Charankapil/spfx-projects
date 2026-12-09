@@ -45,6 +45,9 @@ import { parseSiteUrls } from '../../services/SiteAdminBulk';
 import styles from '../AdminCenter.module.scss';
 import { useAdmin } from '../shared/context';
 import { graphErrorText, useGraphScopes } from '../shared/graph';
+import { useAutoResume } from '../shared/useAutoResume';
+import { lostSession, SESSION_PAUSE } from '../../services/session';
+import { keepAwake, sleep } from '../../core/timer';
 import { useSiteSource } from '../shared/siteSource';
 import { hasSubsites } from '../../services/siteSource';
 import { Card, Empty, Pill, StatTile, ViewHeader } from '../shared/ui';
@@ -109,12 +112,12 @@ export const PermissionMatrixView: React.FC = () => {
   const [speed, setSpeed] = React.useState<MatrixSpeed>('gentle');
   const source = useSiteSource();
 
-  const saved = React.useMemo(() => loadMatrixJob(), []);
-  const [job, setJob] = React.useState<IMatrixJob | undefined>(saved && saved.job);
-  const sitesRef = React.useRef<SiteRef[]>(saved ? saved.sites : []);
+  const [job, setJob] = React.useState<IMatrixJob | undefined>();
+  const sitesRef = React.useRef<SiteRef[]>([]);
   const resultsRef = React.useRef<{ [i: number]: ISiteResult }>({});
   const [version, setVersion] = React.useState(0);
-  const [loadingSaved, setLoadingSaved] = React.useState(!!saved);
+  const [loadingSaved, setLoadingSaved] = React.useState(true);
+  const [waiting, setWaiting] = React.useState(false);
   const [running, setRunning] = React.useState(false);
   const [busy, setBusy] = React.useState<string | undefined>();
   const [now, setNow] = React.useState<string | undefined>();
@@ -123,7 +126,7 @@ export const PermissionMatrixView: React.FC = () => {
   const [show, setShow] = React.useState<ShowType>('all');
   const [onlyUnique, setOnlyUnique] = React.useState(false);
   const [query, setQuery] = React.useState('');
-  const runRef = React.useRef<{ stop: boolean; reason?: string }>({ stop: true });
+  const runRef = React.useRef<{ stop: boolean; reason?: string; user?: boolean }>({ stop: true });
   const jobRef = React.useRef<IMatrixJob | undefined>(job);
   jobRef.current = job;
   const mounted = React.useRef(true);
@@ -143,21 +146,24 @@ export const PermissionMatrixView: React.FC = () => {
     };
   }, []);
 
-  // Results of a saved job come back from IndexedDB.
+  // The saved job and its results come back from IndexedDB; an interrupted run carries on by itself.
   React.useEffect(() => {
-    if (!saved) {
-      return;
-    }
-    loadSiteRows(saved.job.id)
-      .then((r) => {
-        if (mounted.current) {
-          resultsRef.current = r;
+    loadMatrixJob()
+      .then(async (saved) => {
+        if (!saved || !mounted.current || jobRef.current) {
+          return;
+        }
+        resultsRef.current = await loadSiteRows(saved.job.id);
+        if (mounted.current && !jobRef.current) {
+          sitesRef.current = saved.sites;
+          setJob(saved.job);
+          setWaiting(!!saved.job.autoResume && !saved.job.finished);
           setVersion((v) => v + 1);
-          setLoadingSaved(false);
         }
       })
-      .catch(() => mounted.current && setLoadingSaved(false));
-  }, [saved]);
+      .catch(() => undefined)
+      .then(() => mounted.current && setLoadingSaved(false));
+  }, []);
 
   const findGroups = async (): Promise<void> => {
     setBusy('Searching groups…');
@@ -247,9 +253,18 @@ export const PermissionMatrixView: React.FC = () => {
     return out;
   };
 
+  // Paused by a lost sign-in or connection, or interrupted by leaving the page: carry on when SharePoint answers.
+  useAutoResume(ctx.client, ctx.homeWebUrl, waiting && !running && !!job && !job.finished, () => {
+    if (jobRef.current && !jobRef.current.finished) {
+      void run(jobRef.current);
+    }
+  });
+
   const run = async (j: IMatrixJob): Promise<void> => {
     const sites = sitesRef.current;
-    const token = { stop: false, reason: undefined as string | undefined };
+    const token = { stop: false, reason: undefined as string | undefined, session: false, user: false };
+    setWaiting(false);
+    j.autoResume = true;
     runRef.current = token;
     setRunning(true);
     setMessage(undefined);
@@ -261,10 +276,11 @@ export const PermissionMatrixView: React.FC = () => {
     const persist = (force: boolean): void => {
       if (force || Date.now() - lastSave > SAVE_EVERY_MS) {
         lastSave = Date.now();
-        const ok = saveMatrixJob(j);
-        if (mounted.current && !ok) {
-          setStorageOk(false);
-        }
+        void saveMatrixJob(j).then((ok) => {
+          if (mounted.current && !ok) {
+            setStorageOk(false);
+          }
+        });
       }
       if (mounted.current) {
         setVersion((v) => v + 1);
@@ -306,6 +322,13 @@ export const PermissionMatrixView: React.FC = () => {
             persist(true);
             return;
           }
+          if (await lostSession(ctx.client, ctx.homeWebUrl, e)) {
+            // The sign-in or the connection is gone, not this site: it stays to do, and the run waits.
+            token.stop = true;
+            token.session = true;
+            persist(true);
+            return;
+          }
           const err = matrixError(e);
           j.failed = j.failed.filter((f) => f.i !== i).concat({ i, error: err });
           failsInARow = /cannot open|not found/i.test(err) ? 0 : failsInARow + 1;
@@ -317,19 +340,25 @@ export const PermissionMatrixView: React.FC = () => {
         j.pending = j.pending.filter((x) => x !== i);
         persist(false);
         if (j.speed === 'gentle' && !token.stop) {
-          await new Promise((r) => setTimeout(r, GENTLE_PAUSE_MS));
+          await sleep(GENTLE_PAUSE_MS);
         }
       }
     };
-    await Promise.all(j.speed === 'gentle' ? [worker()] : [worker(), worker()]);
+    // Holding a lock keeps the browser from freezing a background tab while the scan runs.
+    await keepAwake('matrix', () => Promise.all(j.speed === 'gentle' ? [worker()] : [worker(), worker()]));
     j.finished = !queue.length && !j.pending.length;
+    // Carries on by itself (on reconnect, or when the page is opened again) unless finished or stopped by you.
+    j.autoResume = !j.finished && !token.user && (token.session || !token.reason);
     persist(true);
     const total = Object.keys(resultsRef.current).reduce((n, k) => n + resultsRef.current[Number(k)].rows.length, 0);
     ctx.log('Permission matrix', `${j.principals.map((p) => p.label).join(', ')}: ${j.next - j.pending.length} of ${j.total} sites, ${total} objects`, true);
     if (mounted.current) {
       setRunning(false);
       setNow(undefined);
-      if (token.reason) {
+      if (token.session) {
+        setMessage({ kind: MessageBarType.warning, text: SESSION_PAUSE });
+        setWaiting(true);
+      } else if (token.reason) {
         setMessage({ kind: MessageBarType.warning, text: token.reason });
       } else if (j.finished) {
         setMessage({
@@ -392,7 +421,7 @@ export const PermissionMatrixView: React.FC = () => {
       const j: IMatrixJob = { v: 1, id: String(Date.now()), principals, options, skipSubsites: skip, setAside: [], from: from || undefined, speed, next: 0, pending: [], failed: [], started: Date.now(), saved: Date.now(), finished: false, total: sites.length };
       sitesRef.current = sites;
       resultsRef.current = {};
-      setStorageOk(saveMatrixJob(j, sites));
+      setStorageOk(await saveMatrixJob(j, sites));
       setJob(j);
       setShow('all');
       setQuery('');
@@ -719,6 +748,7 @@ export const PermissionMatrixView: React.FC = () => {
               <div className={styles.actions}>
                 {running ? (
                   <DefaultButton iconProps={{ iconName: 'Pause' }} onClick={() => {
+                      runRef.current.user = true;
                       runRef.current.stop = true;
                     }}
                   >

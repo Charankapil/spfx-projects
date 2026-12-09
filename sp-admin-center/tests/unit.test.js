@@ -2207,7 +2207,7 @@ test('access report: a group costs one request on sites where it is absent; dire
   await assert.rejects(() => scanner.scanSite({ url: ORIGIN + '/sites/locked', title: 'L' }, g, true), (e) => /cannot open/.test(AS.scanError(e)));
 });
 
-test('access report: the job saves, resumes interrupted sites first, and exports rows', () => {
+test('access report: the job saves, resumes interrupted sites first, and exports rows', async () => {
   const store = {};
   global.window = global.window || {};
   const had = global.window.localStorage;
@@ -2215,17 +2215,17 @@ test('access report: the job saves, resumes interrupted sites first, and exports
   try {
     const sites = [{ url: 'u0', title: 't0' }, { url: 'u1', title: 't1' }, { url: 'u2', title: 't2' }, { url: 'u3', title: 't3' }];
     const job = { v: 1, id: 'x', principal: { kind: 'user', key: 'ann@x.com', label: 'Ann' }, includeLibraries: true, speed: 'gentle', next: 3, pending: [1], rows: [{ siteUrl: 'u0', siteTitle: 't0', object: 'Site', title: 't0', url: 'u0', level: 'Read', how: 'Effective permission', unique: false }], failed: [], started: 1, saved: 1, finished: false, total: 4 };
-    assert.ok(AS.saveJob(job, sites));
-    const back = AS.loadJob();
+    assert.ok(await AS.saveJob(job, sites));
+    const back = await AS.loadJob();
     assert.deepStrictEqual(back.sites, sites);
     assert.deepStrictEqual(AS.remaining(back.job), [1, 3], 'the interrupted site first, then the rest');
     assert.deepStrictEqual(AS.accessRows('Ann', back.job.rows)[0], ['Ann', 'u0', 't0', 'Site', 't0', 'u0', 'Read', 'Effective permission', '']);
     store['spAdminCenter.accessScan.sites.v1'] = JSON.stringify([['u0', 't0']]);
-    assert.strictEqual(AS.loadJob(), undefined, 'a site list that does not match the job is ignored');
-    AS.clearJob();
-    assert.strictEqual(AS.loadJob(), undefined);
+    assert.strictEqual(await AS.loadJob(), undefined, 'a site list that does not match the job is ignored');
+    await AS.clearJob();
+    assert.strictEqual(await AS.loadJob(), undefined);
     global.window.localStorage = { setItem: () => { throw new Error('QuotaExceeded'); }, getItem: () => null, removeItem: () => undefined };
-    assert.strictEqual(AS.saveJob(job, sites), false, 'a full storage is reported, not thrown');
+    assert.strictEqual(await AS.saveJob(job, sites), false, 'a full storage is reported, not thrown');
   } finally {
     global.window.localStorage = had;
   }
@@ -2342,7 +2342,7 @@ test('site admins: preview changes nothing; sites where I am not admin or cannot
   await assert.rejects(() => bulk.processSite({ url: ORIGIN + '/sites/down', title: 'D' }, [SAB.toAccount('ann@contoso.com')], 'add', true), /Failed to fetch/, 'connection problems are thrown so the run can pause');
 });
 
-test('site admins: the job saves and resumes like the access report', () => {
+test('site admins: the job saves and resumes like the access report', async () => {
   const store = {};
   global.window = global.window || {};
   const had = global.window.localStorage;
@@ -2350,12 +2350,12 @@ test('site admins: the job saves and resumes like the access report', () => {
   try {
     const sites = [{ url: 'u0', title: 't0' }, { url: 'u1', title: 't1' }, { url: 'u2', title: 't2' }];
     const job = { v: 1, id: 'x', action: 'add', apply: true, accounts: [SAB.toAccount('ann@contoso.com')], speed: 'gentle', next: 2, pending: [0], rows: [], failed: [], started: 1, saved: 1, finished: false, total: 3 };
-    assert.ok(SAB.saveAdminJob(job, sites));
-    const back = SAB.loadAdminJob();
+    assert.ok(await SAB.saveAdminJob(job, sites));
+    const back = await SAB.loadAdminJob();
     assert.deepStrictEqual(SAB.remainingAdmin(back.job), [0, 2]);
     assert.strictEqual(store['spAdminCenter.accessScan.job.v1'], undefined, 'separate from the access report');
-    SAB.clearAdminJob();
-    assert.strictEqual(SAB.loadAdminJob(), undefined);
+    await SAB.clearAdminJob();
+    assert.strictEqual(await SAB.loadAdminJob(), undefined);
   } finally {
     global.window.localStorage = had;
   }
@@ -2690,6 +2690,49 @@ test('CSV import: the source site, library and subfolder setting are remembered 
   assert.strictEqual(idx.folderWeb, undefined);
   assert.strictEqual(idx.deep, false);
   assert.ok(env.writes.length > 0);
+});
+
+test('lost sign-in: a 401/403 or network error counts as a lost session only when the home site stops answering too', async () => {
+  const SES = src('services/session.ts');
+  const { HttpError, CancelledError } = src('core/SPClient.ts');
+  let homeUp = true;
+  const c = make(async (m, url) => (homeUp || !/currentuser/.test(url) ? json({ Id: 1 }) : json({ error: { message: { value: 'Unauthorized' } } }, 401)));
+  const home = ORIGIN + '/sites/admin';
+  assert.strictEqual(await SES.lostSession(c, home, new HttpError(403, 'Access denied', ORIGIN + '/sites/x')), false, 'home still answers: that one site is closed to you');
+  homeUp = false;
+  assert.strictEqual(await SES.lostSession(c, home, new HttpError(401, 'x', ORIGIN + '/sites/x')), true, 'home does not answer either: the sign-in is gone');
+  assert.strictEqual(await SES.lostSession(c, home, new TypeError('Failed to fetch')), true, 'a dropped connection pauses too');
+  assert.strictEqual(await SES.lostSession(c, home, new HttpError(404, 'Not found', ORIGIN + '/sites/x')), false, 'a missing site is that site, not the session');
+  assert.strictEqual(SES.maybeSessionError(new CancelledError()), false);
+});
+
+test('long scans: storage falls back to localStorage without IndexedDB, and worker-free timers still fire', async () => {
+  const JS = src('services/jobStore.ts');
+  const T = src('core/timer.ts');
+  const store = {};
+  global.window = global.window || {};
+  const had = global.window.localStorage;
+  global.window.localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };
+  try {
+    const job = { v: 1, total: 1, saved: 0, autoResume: true };
+    assert.strictEqual(await JS.saveJobRecord('k.job', 'k.sites', job, [{ url: 'u', title: 't' }]), true);
+    const back = await JS.loadJobRecord('k.job', 'k.sites');
+    assert.strictEqual(back.job.autoResume, true, 'the "carry on by itself" flag survives a reload');
+    assert.deepStrictEqual(back.sites, [{ url: 'u', title: 't' }]);
+    await JS.dropRecords(['k.job', 'k.sites']);
+    assert.strictEqual(await JS.loadJobRecord('k.job', 'k.sites'), undefined);
+  } finally {
+    global.window.localStorage = had;
+  }
+  const t0 = Date.now();
+  await T.sleep(30);
+  assert.ok(Date.now() - t0 >= 25);
+  let fired = 0;
+  const cancel = T.later(() => fired++, 20);
+  cancel();
+  await T.sleep(40);
+  assert.strictEqual(fired, 0, 'a cancelled timer never fires');
+  assert.strictEqual(await T.keepAwake('test', async () => 7), 7, 'without Web Locks the work just runs');
 });
 
 // ---------------------------------------------------------------- runner
