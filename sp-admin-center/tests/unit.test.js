@@ -2621,13 +2621,15 @@ function otherSiteEnv() {
       return json({ error: { message: 'Not found' } }, 404);
     }
     if (/GetList\('\/sites\/reports\/Shared Documents'\)\/items/.test(u)) {
+      // Like SharePoint: the hidden File_x0020_Size field cannot be selected on items.
+      if (/File_x0020_Size/.test(u)) return json({ error: { message: { value: "The field or property 'File_x0020_Size' does not exist." } } }, 400);
       const D = '/sites/reports/Shared Documents';
-      if (/skiptoken/.test(u)) return json({ value: [{ FileLeafRef: 'Sites 2026-12-08.csv', FileRef: D + '/PowerBI Dashboard/2026/12/Sites 2026-12-08.csv', FSObjType: 0, Modified: '2026-12-08T06:00:00Z', File_x0020_Size: '900' }] });
+      if (/skiptoken/.test(u)) return json({ value: [{ FileLeafRef: 'Sites 2026-12-08.csv', FileRef: D + '/PowerBI Dashboard/2026/12/Sites 2026-12-08.csv', FSObjType: 0, Modified: '2026-12-08T06:00:00Z', File: { Length: '900' } }] });
       return json({
         value: [
           { FileLeafRef: 'PowerBI Dashboard', FileRef: D + '/PowerBI Dashboard', FSObjType: 1 },
-          { FileLeafRef: 'top.csv', FileRef: D + '/top.csv', FSObjType: 0, Modified: '2026-12-01T00:00:00Z', File_x0020_Size: '10' },
-          { FileLeafRef: 'Sites 2026-12-07.csv', FileRef: D + '/PowerBI Dashboard/2026/12/Sites 2026-12-07.csv', FSObjType: 0, Modified: '2026-12-07T06:00:00Z', File_x0020_Size: '800' },
+          { FileLeafRef: 'top.csv', FileRef: D + '/top.csv', FSObjType: 0, Modified: '2026-12-01T00:00:00Z', File: { Length: '10' } },
+          { FileLeafRef: 'Sites 2026-12-07.csv', FileRef: D + '/PowerBI Dashboard/2026/12/Sites 2026-12-07.csv', FSObjType: 0, Modified: '2026-12-07T06:00:00Z', File: { Length: '800' } },
           { FileLeafRef: 'readme.txt', FileRef: D + '/PowerBI Dashboard/readme.txt', FSObjType: 0 },
           { FileLeafRef: 'x.csv', FileRef: D + '/PowerBI Dashboards-old/x.csv', FSObjType: 0 }
         ],

@@ -247,10 +247,10 @@ export class TenantStore {
     const prefix = trimSlash(folder).toLowerCase() + '/';
     const files: ICsvFile[] = [];
     let seen = 0;
-    let next: string | undefined = `${web}/_api/web/GetList('${encodePathLiteral(library)}')/items?$select=FileLeafRef,FileRef,FSObjType,Modified,File_x0020_Size&$top=5000`;
+    let next: string | undefined = `${web}/_api/web/GetList('${encodePathLiteral(library)}')/items?$select=FileLeafRef,FileRef,FSObjType,Modified,File/Length&$expand=File&$top=5000`;
     while (next) {
       const page = await this.client.get(next, { cacheTtlMs: 0 });
-      const rows = rowsOf<{ FileLeafRef?: string; FileRef?: string; FSObjType?: number | string; Modified?: string; File_x0020_Size?: string | number }>(page);
+      const rows = rowsOf<{ FileLeafRef?: string; FileRef?: string; FSObjType?: number | string; Modified?: string; File?: { Length?: string | number } | null }>(page);
       seen += rows.length;
       rows.forEach((r) => {
         const ref = String(r.FileRef || '');
@@ -258,7 +258,7 @@ export class TenantStore {
           return;
         }
         const rel = ref.substring(prefix.length);
-        files.push({ name: String(r.FileLeafRef), serverRelativeUrl: ref, modified: toDate(r.Modified), size: Number(r.File_x0020_Size) || 0, where: rel.indexOf('/') > 0 ? rel.substring(0, rel.lastIndexOf('/')) : '' });
+        files.push({ name: String(r.FileLeafRef), serverRelativeUrl: ref, modified: toDate(r.Modified), size: Number(r.File && r.File.Length) || 0, where: rel.indexOf('/') > 0 ? rel.substring(0, rel.lastIndexOf('/')) : '' });
       });
       next = nextLinkOf(page);
       if (next && seen >= maxItems) {
