@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { withNewColumns } from '../../services/StorageImport';
 import { DefaultButton, DetailsList, DetailsListLayoutMode, IColumn, MessageBar, MessageBarType, PrimaryButton, SelectionMode } from '@fluentui/react';
 import { parseCsv } from '../../services/csv';
 import { downloadCsv } from '../../services/exportCsv';
@@ -62,7 +63,7 @@ export const TenantTab: React.FC<{ doc: IGrowthDoc; index?: ITenantIndex; indexE
         setImportOpen(true);
         return;
       }
-      const r = await tenant.importCsv(text, index.mapping, { t: modified, fileName: f.name, folder: index.folder, folderWeb: index.folderWeb, library: index.library, deep: index.deep, modified }, await freshSettings(), setBusy);
+      const r = await tenant.importCsv(text, withNewColumns(index.mapping, headers), { t: modified, fileName: f.name, folder: index.folder, folderWeb: index.folderWeb, library: index.library, deep: index.deep, modified }, await freshSettings(), setBusy);
       ctx.log('Import storage CSV', `${f.name}: ${r.stats.kept} sites`, true);
       ctx.notify(`Imported ${r.stats.kept.toLocaleString()} sites from ${f.name}.`, 'success');
       reload();

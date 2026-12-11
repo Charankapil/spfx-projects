@@ -156,7 +156,7 @@ export class TenantStore {
       throw new Error(`Snapshot ${meta.file} is damaged.`);
     }
     const titles = (d as unknown as { titles?: { [k: string]: string } }).titles;
-    const out: ISnapshotData & { titles?: { [k: string]: string } } = { t: meta.t, u: d.u, b: d.b, q: Array.isArray(d.q) ? d.q : [], s: Array.isArray(d.s) ? d.s : undefined, tp: d.tp, tpl: d.tpl, tm: d.tm, la: d.la, titles };
+    const out: ISnapshotData & { titles?: { [k: string]: string } } = { t: meta.t, u: d.u, b: d.b, q: Array.isArray(d.q) ? d.q : [], s: Array.isArray(d.s) ? d.s : undefined, tp: d.tp, tpl: d.tpl, tm: d.tm, la: d.la, sh: Array.isArray(d.sh) ? d.sh : undefined, titles };
     return out;
   }
 
@@ -304,7 +304,7 @@ export class TenantStore {
     const near = index.snapshots.filter((s) => Math.abs(s.t - when.t) < MIN_GAP_SEC);
     const file = `${SNAP_PREFIX}${when.t}.json`;
     say('Saving the snapshot…');
-    await this.writeFile(file, JSON.stringify({ v: 1, u: built.data.u, b: built.data.b, q: built.data.q, s: built.data.s, tp: built.data.tp, tpl: built.data.tpl, tm: built.data.tm, la: built.data.la, titles: built.titles }));
+    await this.writeFile(file, JSON.stringify({ v: 1, u: built.data.u, b: built.data.b, q: built.data.q, s: built.data.s, tp: built.data.tp, tpl: built.data.tpl, tm: built.data.tm, la: built.data.la, sh: built.data.sh, titles: built.titles }));
 
     const meta: ISnapshotMeta = { t: when.t, file, sites: built.data.u.length, bytes: built.data.b.reduce((s, x) => s + x, 0), source: when.fileName };
     const kept = index.snapshots.filter((s) => near.indexOf(s) < 0);

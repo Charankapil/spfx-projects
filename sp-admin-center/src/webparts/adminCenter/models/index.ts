@@ -186,6 +186,8 @@ export type ViewKey =
   | 'grant'
   | 'accessreport'
   | 'matrix'
+  | 'sharing'
+  | 'auditlog'
   | 'create'
   | 'activity'
   | 'health'

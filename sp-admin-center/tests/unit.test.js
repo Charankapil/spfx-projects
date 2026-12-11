@@ -2737,6 +2737,153 @@ test('long scans: storage falls back to localStorage without IndexedDB, and work
   assert.strictEqual(await T.keepAwake('test', async () => 7), 7, 'without Web Locks the work just runs');
 });
 
+test('external sharing: the CSV sharing column is read in every form and kept with the snapshot', async () => {
+  const SI = src('services/StorageImport.ts');
+  assert.deepStrictEqual(['Anyone', 'New and existing guests', 'Existing guests', 'Only people in your organization', 'ExternalUserAndGuestSharing', 'ExternalUserSharingOnly', 'ExistingExternalUserSharingOnly', 'Disabled', '2', '1', '3', '0', '', 'whatever'].map(SI.sharingLevel), [4, 3, 2, 1, 4, 3, 2, 1, 4, 3, 2, 1, 0, 0]);
+  const rows = [['URL', 'Storage used (GB)', 'External sharing'], ['https://contoso.sharepoint.com/sites/a', '1', 'Anyone'], ['https://contoso.sharepoint.com/sites/b', '2', 'Only people in your organization']];
+  const map = SI.detectMapping(rows[0], rows.slice(1));
+  assert.strictEqual(map.sharing, 'External sharing', 'found by its name');
+  const r = SI.buildSnapshot(rows, map, 'https://contoso.sharepoint.com', 1);
+  assert.deepStrictEqual(r.data.sh, [4, 1]);
+  const old = { url: 'URL', storage: 'Storage used (GB)', storageUnit: 'gb', quotaUnit: 'mb', excludeOneDrive: true };
+  assert.strictEqual(SI.withNewColumns(old, rows[0]).sharing, 'External sharing', 'a mapping saved before the column existed picks it up');
+  assert.strictEqual(SI.withNewColumns(Object.assign({}, old, { sharing: '' }), rows[0]).sharing, '', 'an explicit "none" stays');
+});
+
+test('external sharing: shared files come from search in DocId pages, with list and item ids', async () => {
+  const ES = src('services/ExternalSharing.ts');
+  const queries = [];
+  const row = (doc, path, folder) => ({ Cells: [
+    { Key: 'DocId', Value: String(doc) }, { Key: 'Path', Value: path }, { Key: 'Title', Value: 'x' }, { Key: 'SPSiteUrl', Value: ORIGIN + '/sites/a' }, { Key: 'SPWebUrl', Value: ORIGIN + '/sites/a' },
+    { Key: 'IsContainer', Value: folder ? 'true' : 'false' }, { Key: 'ListId', Value: '{11111111-2222-3333-4444-555555555555}' }, { Key: 'ListItemID', Value: '7' }, { Key: 'FileLeafRef', Value: path.split('/').pop() }
+  ] });
+  const c = make(async (m, url) => {
+    const q = decodeURIComponent(url);
+    queries.push(q);
+    const last = Number(/IndexDocId>(\d+)/.exec(q)[1]);
+    const rows = last === 0 ? Array.from({ length: 500 }, (_, i) => row(i + 1, ORIGIN + '/sites/a/Shared Documents/f' + i + '.docx')) : last === 500 ? [row(501, ORIGIN + '/sites/a/Shared Documents/Folder', true)] : [];
+    return json({ PrimaryQueryResult: { RelevantResults: { TotalRows: 501, Table: { Rows: rows } } } });
+  });
+  const r = await ES.findSharedFiles(new SearchApi(c), ORIGIN + '/sites/admin', { siteUrl: ORIGIN + '/sites/a/' });
+  assert.strictEqual(r.files.length, 501);
+  assert.strictEqual(queries.length, 2, 'one request per 500');
+  assert.ok(/ViewableByExternalUsers:true/.test(queries[0]) && /Path:"https:\/\/contoso\.sharepoint\.com\/sites\/a\/\*"/.test(queries[0]), queries[0]);
+  assert.strictEqual(r.files[0].listId, '11111111-2222-3333-4444-555555555555');
+  assert.strictEqual(r.files[0].itemId, 7);
+  assert.strictEqual(r.files[500].folder, true);
+});
+
+test('external sharing: who can open a file, from its own permissions and sharing-link groups', async () => {
+  const ES = src('services/ExternalSharing.ts');
+  assert.deepStrictEqual(ES.sharingLinkKind('SharingLinks.abc.AnonymousView.def'), { how: 'Anyone link', access: 'View' });
+  assert.deepStrictEqual(ES.sharingLinkKind('SharingLinks.abc.OrganizationEdit.def'), { how: 'People in your organization link', access: 'Edit' });
+  assert.deepStrictEqual(ES.sharingLinkKind('SharingLinks.abc.Flexible.def'), { how: 'Specific people link' });
+  assert.strictEqual(ES.sharingLinkKind('Finance Members'), undefined);
+  const base = ORIGIN + "/sites/a/_api/web/lists(guid'L')/items(7)";
+  const c = make(async (m, url) => {
+    const u = decodeURIComponent(url);
+    if (u === base + '?$select=Id,HasUniqueRoleAssignments') return json({ HasUniqueRoleAssignments: true });
+    if (u.indexOf(base + '/roleassignments') === 0) return json({ value: [
+      { PrincipalId: 1, Member: { Id: 1, Title: 'SharingLinks.x.AnonymousEdit.y', PrincipalType: 8 }, RoleDefinitionBindings: [{ Name: 'Contribute', RoleTypeKind: 3 }] },
+      { PrincipalId: 2, Member: { Id: 2, Title: 'SharingLinks.x.Flexible.z', PrincipalType: 8 }, RoleDefinitionBindings: [{ Name: 'Read', RoleTypeKind: 2 }] },
+      { PrincipalId: 3, Member: { Id: 3, Title: 'Finance Owners', PrincipalType: 8 }, RoleDefinitionBindings: [{ Name: 'Full Control', RoleTypeKind: 5 }] },
+      { PrincipalId: 4, Member: { Id: 4, Title: 'Pat', LoginName: 'i:0#.f|membership|pat_fabrikam.com#ext#@contoso.onmicrosoft.com', PrincipalType: 1 }, RoleDefinitionBindings: [{ Name: 'Edit', RoleTypeKind: 6 }] },
+      { PrincipalId: 5, Member: { Id: 5, Title: 'Lim', LoginName: 'i:0#.f|membership|lim@contoso.com', PrincipalType: 1 }, RoleDefinitionBindings: [{ Name: 'Limited Access', RoleTypeKind: 1 }] }
+    ] });
+    if (/sitegroups\/getbyid\(2\)\/users/.test(u)) return json({ value: [{ Title: 'Sam Guest', LoginName: 'i:0#.f|membership|sam_x.com#ext#@contoso.onmicrosoft.com' }, { Title: 'Ann', LoginName: 'i:0#.f|membership|ann@contoso.com' }] });
+    if (/sitegroups\/getbyid\(3\)\/users/.test(u)) return json({ value: [{ Title: 'Owner', LoginName: 'i:0#.f|membership|o@contoso.com' }] });
+    return json({ error: { message: 'unexpected ' + u } }, 500);
+  });
+  const w = await ES.fileSharing(c, ORIGIN + '/sites/a', 'L', 7);
+  assert.ok(w.unique);
+  assert.deepStrictEqual(w.entries.map((e) => [e.how, e.access, e.external]), [
+    ['Anyone link', 'Edit', true],
+    ['Specific people link', 'Read', true],
+    ['Direct permission', 'Edit', true],
+    ['SharePoint group', 'Full Control', false]
+  ], 'limited access left out; external first');
+  assert.strictEqual(ES.describeEntry(w.entries[1]), 'Specific people link · Read · Sam Guest (external); Ann');
+  const inh = make(async () => json({ HasUniqueRoleAssignments: false }));
+  const w2 = await ES.fileSharing(inh, ORIGIN + '/sites/a', 'L', 7);
+  assert.ok(!w2.unique && w2.entries.length === 0 && /no permissions of its own/.test(w2.notes[0]));
+});
+
+test('external sharing: guests per site with how they have access (one request without guests)', async () => {
+  const ES = src('services/ExternalSharing.ts');
+  const calls = [];
+  const c = make(async (m, url) => {
+    const u = decodeURIComponent(url);
+    calls.push(u);
+    if (/\/sites\/none\/_api\/web\/siteusers/.test(u)) return json({ value: [{ Id: 1, Title: 'Ann', LoginName: 'i:0#.f|membership|ann@contoso.com', Groups: [] }] });
+    if (/\/sites\/g\/_api\/web\/siteusers/.test(u)) return json({ value: [
+      { Id: 9, Title: 'Pat', Email: 'pat@fabrikam.com', LoginName: 'i:0#.f|membership|pat_fabrikam.com#ext#@contoso.onmicrosoft.com', Groups: [{ Id: 4, Title: 'G Visitors' }, { Id: 20, Title: 'SharingLinks.a.Flexible.b' }, { Id: 21, Title: 'SharingLinks.c.Flexible.d' }] },
+      { Id: 10, Title: 'Old', Email: 'old@x.com', LoginName: 'i:0#.f|membership|urn%3aspo%3aguest#old@x.com', Groups: [] },
+      { Id: 11, Title: 'Dir', LoginName: 'i:0#.f|membership|dir_y.com#ext#@contoso.onmicrosoft.com', IsSiteAdmin: true, Groups: [] }
+    ] });
+    if (/\/sites\/g\/_api\/web\/roleassignments/.test(u)) return json({ value: [{ PrincipalId: 11, Member: { Id: 11, PrincipalType: 1 }, RoleDefinitionBindings: [{ Name: 'Edit', RoleTypeKind: 6 }] }] });
+    return json({ error: { message: 'unexpected ' + u } }, 500);
+  });
+  assert.deepStrictEqual(await ES.siteGuests(c, { url: ORIGIN + '/sites/none', title: 'None' }), []);
+  assert.strictEqual(calls.length, 1, 'no guests: one request');
+  const rows = await ES.siteGuests(c, { url: ORIGIN + '/sites/g', title: 'G', sharing: 3 });
+  assert.deepStrictEqual(rows.map((r) => [r.name, r.how]), [
+    ['Pat', 'SharePoint group: G Visitors; Sharing links on 2 items'],
+    ['Old', 'Files or folders shared directly (or access already removed)'],
+    ['Dir', 'Site collection admin; Direct on the site: Edit']
+  ]);
+  assert.deepStrictEqual(ES.guestCsvRows(rows)[0].slice(0, 4), [ORIGIN + '/sites/g', 'G', 'New and existing guests', 'Pat']);
+});
+
+test('audit log: query body, date checks, record flattening and external detection', async () => {
+  const PA = src('services/PurviewAudit.ts');
+  const now = Date.parse('2026-12-11T12:00:00Z');
+  const p = { preset: 'external', from: '2026-12-01T00:00:00.000Z', to: '2026-12-11T00:00:00.000Z', users: ['ann@contoso.com'], object: ORIGIN + '/sites/a/*' };
+  assert.strictEqual(PA.validateParams(p, now), undefined);
+  assert.match(PA.validateParams(Object.assign({}, p, { from: '2026-01-01T00:00:00Z' }), now), /keeps 180 days/);
+  assert.match(PA.validateParams(Object.assign({}, p, { to: '2026-11-01T00:00:00Z' }), now), /before the end/);
+  assert.match(PA.validateParams(Object.assign({}, p, { object: 'sites/a' }), now), /https/);
+  const b = PA.queryBody(p, 'L');
+  assert.strictEqual(b['@odata.type'], '#microsoft.graph.security.auditLogQuery');
+  assert.deepStrictEqual(b.recordTypeFilters, ['sharePoint', 'sharePointFileOperation', 'sharePointSharingOperation', 'sharePointListOperation']);
+  assert.ok(b.operationFilters.indexOf('AnonymousLinkCreated') >= 0 && b.operationFilters.indexOf('FileAccessed') < 0);
+  assert.deepStrictEqual(b.userPrincipalNameFilters, ['ann@contoso.com']);
+  assert.deepStrictEqual(b.objectIdFilters, [ORIGIN + '/sites/a/*']);
+  assert.strictEqual(PA.queryBody(Object.assign({}, p, { preset: 'all', users: [], object: undefined }), 'L').operationFilters, undefined, 'all: no operation filter');
+  const row = PA.flattenRecord({ createdDateTime: '2026-12-05T10:00:00Z', operation: 'SharingInvitationCreated', userPrincipalName: 'ann@contoso.com', auditData: { SiteUrl: ORIGIN + '/sites/a/', ObjectId: ORIGIN + '/sites/a/Shared Documents/x.docx', ItemType: 'File', TargetUserOrGroupName: 'pat@fabrikam.com', TargetUserOrGroupType: 'Guest', ClientIP: '1.2.3.4', EventData: '<Type>Edit</Type><MembersCanShare>Yes</MembersCanShare>' } });
+  assert.deepStrictEqual([row.user, row.operation, row.item, row.target, row.targetType, row.clientIp, row.details, row.external], ['ann@contoso.com', 'SharingInvitationCreated', ORIGIN + '/sites/a/Shared Documents/x.docx', 'pat@fabrikam.com', 'Guest', '1.2.3.4', 'Type: Edit; MembersCanShare: Yes', true]);
+  assert.strictEqual(PA.isExternalEvent('SharingSet', 'Finance Members', 'SharePointGroup'), false);
+  assert.strictEqual(PA.isExternalEvent('AnonymousLinkUsed', '', ''), true);
+  assert.strictEqual(PA.isExternalEvent('AddedToSecureLink', 'i:0#.f|membership|pat_f.com#ext#@contoso.onmicrosoft.com', 'Member'), true);
+  assert.strictEqual(PA.flattenRecord({ operation: 'FileAccessed', auditData: '{"ObjectId":"u"}' }).item, 'u', 'auditData as a string too');
+});
+
+test('audit log: a query is started, followed and its records read page by page through Graph', async () => {
+  const PA = src('services/PurviewAudit.ts');
+  let polls = 0;
+  const g = graphWith(async (url, method, headers, body) => {
+    if (method === 'POST' && /\/v1\.0\/security\/auditLog\/queries$/.test(url)) {
+      const b = JSON.parse(body);
+      assert.ok(/^SharePoint Admin Center: /.test(b.displayName));
+      return gres({ id: 'q1', status: 'notStarted' }, 201);
+    }
+    if (/queries\/q1\?\$select=id,status/.test(url)) return gres({ id: 'q1', status: ++polls < 2 ? 'running' : 'succeeded' });
+    if (/queries\/q1\/records\?\$top=1000$/.test(url)) return gres({ value: [{ createdDateTime: '2026-12-01T00:00:00Z', operation: 'FileAccessed', auditData: { ObjectId: 'a' } }], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/security/auditLog/queries/q1/records?$skiptoken=2' });
+    if (/skiptoken=2/.test(url)) return gres({ value: [{ createdDateTime: '2026-12-03T00:00:00Z', operation: 'AnonymousLinkUsed', auditData: { ObjectId: 'b' } }] });
+    return gres({ error: { message: 'unexpected ' + url } }, 500);
+  });
+  const a = new PA.PurviewAudit(g.c);
+  const j = await a.start({ preset: 'files', from: '2026-12-01', to: '2026-12-02', users: [] });
+  assert.strictEqual(j.queryId, 'q1');
+  assert.strictEqual(await a.status('q1'), 'running');
+  assert.strictEqual(await a.status('q1'), 'succeeded', 'status is never cached');
+  const r = await a.records('q1');
+  assert.deepStrictEqual(r.rows.map((x) => [x.item, x.external]), [['b', true], ['a', false]], 'newest first');
+  assert.strictEqual(r.truncated, false);
+  const G2 = src('services/GraphApi.ts');
+  assert.ok(G2.GRAPH_PERMISSIONS.some((x) => x.scope === 'AuditLogsQuery-SharePoint.Read.All'));
+  assert.ok(G2.hasScope(['AuditLogsQuery.Read.All'], 'AuditLogsQuery-SharePoint.Read.All'), 'the broader audit scope counts');
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   let failed = 0;

@@ -24,6 +24,8 @@ import { Logo } from './shared/ui';
 import { AdminContext, IAdminContext, IConfirmOptions } from './shared/context';
 import { ActivityView } from './views/ActivityView';
 import { AccessReportView } from './views/AccessReportView';
+import { AuditLogView } from './views/AuditLogView';
+import { ExternalSharingView } from './views/ExternalSharingView';
 import { PermissionMatrixView } from './views/PermissionMatrixView';
 import { ApiAccessView } from './views/ApiAccessView';
 import { InactiveGroupsView, TeamsUsageView } from './views/ActivityReportsView';
@@ -115,6 +117,7 @@ const NAV: INavEntry[] = [
       { key: 'grant', text: 'Grant access by URL' },
       { key: 'accessreport', text: 'Access report' },
       { key: 'matrix', text: 'Permission matrix' },
+      { key: 'sharing', text: 'External sharing' },
       { key: 'guests', text: 'Guest users' }
     ]
   },
@@ -133,7 +136,15 @@ const NAV: INavEntry[] = [
   { text: 'Lists & libraries', icon: 'Library', pages: [{ key: 'content', text: 'Lists & libraries' }] },
   { text: 'Recycle bin', icon: 'RecycleBin', pages: [{ key: 'recycle', text: 'Recycle bin' }] },
   { text: 'Read-only locks', icon: 'Lock', pages: [{ key: 'locks', text: 'Read-only locks' }] },
-  { text: 'Activity', icon: 'History', section: 'Monitor', pages: [{ key: 'activity', text: 'Activity' }] },
+  {
+    text: 'Activity',
+    icon: 'History',
+    section: 'Monitor',
+    pages: [
+      { key: 'activity', text: 'This site' },
+      { key: 'auditlog', text: 'Audit log (Purview)' }
+    ]
+  },
   { text: 'Health check', icon: 'HealthSolid', pages: [{ key: 'health', text: 'Health check' }] },
   {
     text: 'Settings',
@@ -307,6 +318,10 @@ export const AdminCenter: React.FC<IAdminCenterProps> = ({ client, graphClient, 
         return <AccessReportView />;
       case 'matrix':
         return <PermissionMatrixView />;
+      case 'sharing':
+        return <ExternalSharingView />;
+      case 'auditlog':
+        return <AuditLogView />;
       case 'grant':
         return <GrantAccessView />;
       case 'create':

@@ -15,7 +15,7 @@ export interface ISiteSourceResult {
 }
 
 export interface ISiteSource {
-  /** Radio "site list from", "exclude archived" and "skip sites with subsites". */
+  /** Radio "site list from", "exclude archived" and (when `skipLabel` is not empty) "skip sites with subsites". */
   render: (disabled: boolean, skipLabel: string) => React.ReactElement;
   skipSubsites: boolean;
   /** The site collections to work on, filtered by `filter` (title or address contains, lower-case). */
@@ -118,7 +118,7 @@ export function useSiteSource(): ISiteSource {
           onChange={(_, v) => setExcludeArchived(!!v)}
           disabled={disabled || kind !== 'csv' || !csv || !csv.archiveKnown}
         />
-        <Checkbox label={skipLabel} checked={skipSubsites} onChange={(_, v) => setSkipSubsites(!!v)} disabled={disabled} />
+        {skipLabel && <Checkbox label={skipLabel} checked={skipSubsites} onChange={(_, v) => setSkipSubsites(!!v)} disabled={disabled} />}
       </div>
       {kind === 'search' && (
         <p className={styles.muted} style={{ fontSize: 12, marginBottom: 0 }}>

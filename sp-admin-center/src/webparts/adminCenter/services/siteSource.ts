@@ -5,6 +5,8 @@ import { TenantStore } from './TenantStore';
 export interface ISourceSite {
   url: string;
   title: string;
+  /** External sharing setting (SHARING_LEVELS index) when the CSV has that column. */
+  sharing?: number;
 }
 
 export interface ICsvSites {
@@ -17,6 +19,8 @@ export interface ICsvSites {
   file?: string;
   /** false when the import had no archive column: archived sites cannot be told apart. */
   archiveKnown: boolean;
+  /** true when the import had an external sharing column. */
+  sharingKnown: boolean;
 }
 
 /**
@@ -43,14 +47,19 @@ export async function csvSites(tenant: TenantStore, homeWebUrl: string): Promise
     }
     seen[url.toLowerCase()] = true;
     const title = titles[path.toLowerCase()] || url.substring(url.lastIndexOf('/') + 1) || url;
-    (state === 1 ? archived : sites).push({ url, title });
+    const site: ISourceSite = { url, title };
+    if (snap.sh) {
+      site.sharing = snap.sh[i] || 0;
+    }
+    (state === 1 ? archived : sites).push(site);
   });
   return {
     sites,
     archived,
     at: new Date(snap.t * 1000),
     file: index.lastFile ? index.lastFile.name : undefined,
-    archiveKnown: !!(index.mapping && index.mapping.archived) || archived.length > 0
+    archiveKnown: !!(index.mapping && index.mapping.archived) || archived.length > 0,
+    sharingKnown: !!snap.sh
   };
 }
 

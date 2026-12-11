@@ -95,6 +95,29 @@ Everything goes through one client (`core/SPClient.ts`):
   shared, so switching views never repeats a call. A write clears the cache.
 - Requests to any origin other than the tenant the page is on are refused.
 
+## External sharing and audit log
+
+**People & access > External sharing**
+
+- **Shared files**: every file and folder people outside the organisation can open (a guest has
+  access or an Anyone link exists), from search (`ViewableByExternalUsers`, one request per 500).
+  Search is security trimmed, so it lists what you can open. "Show" / "Read who for all shown"
+  reads each item's own permissions: Anyone links (view/edit), specific-people links and who
+  is in them, direct permissions, SharePoint groups. Results are kept in the browser; CSV export.
+- **Sites & guests**: each site's external sharing setting from the Tenant dashboard CSV (map the
+  "External sharing" column of the admin center's Active sites export, or `SharingCapability`
+  from Get-SPOSite); the page cannot read it live because it lives in the admin center. Then a
+  resumable scan lists every external person added to each site and how (group, direct, sharing
+  links, site admin): one request per site, plus one where guests are found.
+- **Sharing activity**: sharing events from the Purview audit log (below), external only by default.
+
+**Activity > Audit log (Purview)**: SharePoint file, sharing and permission activity through the
+Microsoft Graph audit log query API. Microsoft 365 runs the search (minutes to an hour); the page
+can be closed meanwhile and reads the results when opened again. Filter by people, by a site,
+folder or file address (`/*` for everything below), up to 180 days back; CSV export. Needs
+`AuditLogsQuery-SharePoint.Read.All` (approved once in API access) **and** a Purview audit role
+for the signed-in admin.
+
 ## Long scans (Access report, Permission matrix, Site admins bulk)
 
 Scans run in your browser tab with your sign-in, so they are built to survive being left alone:
@@ -192,6 +215,7 @@ every call runs as the signed-in admin, limited by that person's own role.
 | `Group.ReadWrite.All` | **Groups & owners**: owners and members of the site's Microsoft 365 group (add / remove, last owner protected); tenant-wide scan for ownerless and single-owner groups, add an owner in bulk | SharePoint Administrator, Groups Administrator, or group owner |
 | `User.Read.All` | **Guest users**: every guest with invitation state, stale-guest filters, export; people lookup for group changes | any member |
 | `AuditLog.Read.All` | Last sign-in dates for guests (optional) | Reports Reader / Security Reader / Global Reader, plus Entra ID P1 |
+| `AuditLogsQuery-SharePoint.Read.All` | Audit log (Purview) and External sharing > Sharing activity | A Purview audit role: View-Only Audit Logs or Audit Logs |
 
 **Approval needs a Global Administrator** (a SharePoint Administrator cannot
 approve Microsoft Graph permissions): SharePoint admin center > Advanced >

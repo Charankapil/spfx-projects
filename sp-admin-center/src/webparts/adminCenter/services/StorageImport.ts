@@ -21,6 +21,8 @@ export interface IMapping {
   deleted?: string;
   /** Column holding the Microsoft 365 Archive state (e.g. NotArchived / RecentlyArchived / FullyArchived). */
   archived?: string;
+  /** External sharing setting column ("Anyone", "New and existing guests"… or SharingCapability). */
+  sharing?: string;
   /** Site template column (STS#3, GROUP#0, SITEPAGEPUBLISHING#0, ...). */
   template?: string;
   /** Column that says whether the site is connected to Microsoft Teams (true/false). */
@@ -55,6 +57,31 @@ export interface ISnapshotData {
   tm?: number[];
   /** Last activity as days since 1970-01-01 (0 = unknown; only when mapped). */
   la?: number[];
+  /** External sharing setting per entry (SHARING_LEVELS index; 0 = unknown; only when mapped). */
+  sh?: number[];
+}
+
+/** External sharing levels, from least to most open. Index 0 = not known. */
+export const SHARING_LEVELS = ['Unknown', 'Only people in your organization', 'Existing guests', 'New and existing guests', 'Anyone'];
+
+/**
+ * Reads a sharing setting as SharePoint admin center exports it ("Anyone", "New and existing
+ * guests", "Existing guests", "Only people in your organization"), as Get-SPOSite writes it
+ * (Disabled, ExistingExternalUserSharingOnly, ExternalUserSharingOnly, ExternalUserAndGuestSharing)
+ * or as its number (0 Disabled, 1 ExternalUserSharingOnly, 2 ExternalUserAndGuestSharing, 3 ExistingExternalUserSharingOnly).
+ */
+export function sharingLevel(raw: string | undefined): number {
+  const v = norm(raw || '');
+  if (!v) {
+    return 0;
+  }
+  const byName: { [k: string]: number } = {
+    '0': 1, disabled: 1, onlypeopleinyourorganization: 1, onlypeopleinyourorg: 1, onlypeopleinyourorganisation: 1, onlypeopleinorganization: 1, none: 1, internal: 1,
+    '3': 2, existingexternalusersharingonly: 2, existingguests: 2, existingguestsonly: 2,
+    '1': 3, externalusersharingonly: 3, newandexistingguests: 3,
+    '2': 4, externaluserandguestsharing: 4, anyone: 4
+  };
+  return byName[v] || 0;
 }
 
 const norm = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -65,6 +92,7 @@ const CANDIDATES = {
   quota: ['storagequota', 'storagequotamb', 'storagequotagb', 'quota', 'quotamb', 'storagemaximumlevel', 'storagelimit', 'maxstorage', 'allocated', 'storageallocated', 'storageallocatedbyte', 'storageallocatedinbytes'],
   title: ['title', 'sitename', 'name', 'displayname'],
   deleted: ['timedeleted', 'isdeleted', 'deleted', 'deleteddate', 'deletiontime'],
+  sharing: ['externalsharing', 'sharingcapability', 'externalsharingcapability', 'sharingsetting', 'sharing', 'sitesharing'],
   template: ['templatename', 'template', 'rootwebtemplate', 'webtemplate', 'sitetemplate', 'templateid'],
   teams: ['isteamsconnected', 'teamsconnected', 'isteamsconnectedsite', 'teamsenabled', 'hasteams', 'teams', 'isteamsteam'],
   lastActivity: ['lastactivityon', 'lastactivity', 'lastactivitydate', 'lastactivitydateutc', 'lastcontentmodifieddate', 'lastitemmodifieddate', 'lastmodified', 'lastmodifieddate'],
@@ -168,12 +196,24 @@ export function detectMapping(headers: string[], rows: string[][]): IMapping | u
     title: pick(headers, CANDIDATES.title),
     deleted: pick(headers, CANDIDATES.deleted),
     archived: pick(headers, CANDIDATES.archived),
+    sharing: pick(headers, CANDIDATES.sharing),
     template: pick(headers, CANDIDATES.template),
     teams: pick(headers, CANDIDATES.teams),
     lastActivity: pick(headers, CANDIDATES.lastActivity),
     includeDeleted: true,
     excludeOneDrive: true
   };
+}
+
+/** A saved mapping from before a column was supported picks that column up automatically ("" = chosen none). */
+export function withNewColumns(mapping: IMapping, headers: string[]): IMapping {
+  if (mapping.sharing === undefined) {
+    const sharing = pick(headers, CANDIDATES.sharing);
+    if (sharing) {
+      return { ...mapping, sharing };
+    }
+  }
+  return mapping;
 }
 
 export function toPath(url: string, origin: string): string {
@@ -216,6 +256,7 @@ export function buildSnapshot(rows: string[][], mapping: IMapping, origin: strin
   const iTemplate = idx(mapping.template);
   const iTeams = idx(mapping.teams);
   const iActivity = idx(mapping.lastActivity);
+  const iSharing = idx(mapping.sharing);
   const tplIndex: { [t: string]: number } = {};
   const includeDeleted = mapping.includeDeleted !== false;
   const stats: IBuildStats = { rows: Math.max(0, rows.length - 1), kept: 0, noUrl: 0, badNumber: 0, deleted: 0, archived: 0, oneDrive: 0, duplicates: 0 };
@@ -231,6 +272,9 @@ export function buildSnapshot(rows: string[][], mapping: IMapping, origin: strin
   }
   if (iActivity >= 0) {
     data.la = [];
+  }
+  if (iSharing >= 0) {
+    data.sh = [];
   }
   const extras = (row: string[]): { tp: number; tm: number; la: number } => {
     let tp = -1;
@@ -254,6 +298,9 @@ export function buildSnapshot(rows: string[][], mapping: IMapping, origin: strin
     }
     if (data.la) {
       data.la[i] = x.la;
+    }
+    if (data.sh) {
+      data.sh[i] = sharingLevel(row[iSharing]);
     }
   };
   const titles: { [k: string]: string } = {};

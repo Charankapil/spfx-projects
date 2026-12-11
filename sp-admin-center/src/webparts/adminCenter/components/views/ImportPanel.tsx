@@ -21,7 +21,7 @@ import {
 import { parseCsv } from '../../services/csv';
 import { formatBytes, formatDateTime } from '../../services/format';
 import { IGrowthSettings } from '../../services/GrowthEngine';
-import { buildSnapshot, detectMapping, IMapping, Unit } from '../../services/StorageImport';
+import { buildSnapshot, detectMapping, IMapping, Unit, withNewColumns } from '../../services/StorageImport';
 import { ICsvFile, IImportResult, ITenantIndex } from '../../services/TenantStore';
 import styles from '../AdminCenter.module.scss';
 import { useAdmin } from '../shared/context';
@@ -199,7 +199,7 @@ export const ImportPanel: React.FC<{ open: boolean; onDismiss: () => void; index
     setError(undefined);
     const r = parseCsv(l.text);
     const saved = index && index.mapping;
-    const compatible = saved && r[0] && r[0].indexOf(saved.url) >= 0 && r[0].indexOf(saved.storage) >= 0 ? saved : undefined;
+    const compatible = saved && r[0] && r[0].indexOf(saved.url) >= 0 && r[0].indexOf(saved.storage) >= 0 ? withNewColumns(saved, r[0]) : undefined;
     setMapping(compatible || detectMapping(r[0] || [], r.slice(1)) || { url: '', storage: '', storageUnit: 'mb', quotaUnit: 'mb', excludeOneDrive: true });
   };
 
@@ -390,6 +390,7 @@ export const ImportPanel: React.FC<{ open: boolean; onDismiss: () => void; index
             <Dropdown className={styles.field} label="Site title column (optional)" selectedKey={mapping.title || ''} options={colOptions(true)} onChange={(_, o) => o && set({ title: String(o.key) || undefined })} />
             <Dropdown className={styles.field} label="Deleted marker column (optional)" selectedKey={mapping.deleted || ''} options={colOptions(true)} onChange={(_, o) => o && set({ deleted: String(o.key) || undefined })} />
             <Dropdown className={styles.field} label="Archive status column (optional)" selectedKey={mapping.archived || ''} options={colOptions(true)} onChange={(_, o) => o && set({ archived: String(o.key) || undefined })} />
+            <Dropdown className={styles.field} label="External sharing column (optional)" selectedKey={mapping.sharing || ''} options={colOptions(true)} onChange={(_, o) => o && set({ sharing: String(o.key) })} />
           </div>
           <div className={styles.filters}>
             <Dropdown className={styles.field} label="Template column (optional)" selectedKey={mapping.template || ''} options={colOptions(true)} onChange={(_, o) => o && set({ template: String(o.key) || undefined })} />

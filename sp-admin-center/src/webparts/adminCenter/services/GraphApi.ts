@@ -40,6 +40,12 @@ export const GRAPH_PERMISSIONS: IGraphPermission[] = [
     why: 'Last sign-in dates, so stale guests can be found. Optional.',
     features: ['Last sign-in date for guests (stale guest detection)'],
     role: 'Reports Reader, Security Reader or Global Reader, plus Microsoft Entra ID P1.'
+  },
+  {
+    scope: 'AuditLogsQuery-SharePoint.Read.All',
+    why: 'SharePoint activity from the Microsoft Purview audit log (file, sharing and permission events).',
+    features: ['Audit log (SharePoint): who viewed, downloaded, changed, deleted or shared what', 'External sharing > Sharing activity: links created and used, invitations sent and accepted'],
+    role: 'A Microsoft Purview audit role: View-Only Audit Logs or Audit Logs (Purview portal > Roles and scopes). Auditing must be on for the tenant (it is by default).'
   }
 ];
 
@@ -54,7 +60,8 @@ export function hasScope(granted: string[], scope: string): boolean {
     'user.read.all': ['user.readwrite.all', 'directory.read.all', 'directory.readwrite.all'],
     'group.readwrite.all': ['directory.readwrite.all'],
     'group.read.all': ['group.readwrite.all', 'directory.read.all', 'directory.readwrite.all'],
-    'auditlog.read.all': []
+    'auditlog.read.all': [],
+    'auditlogsquery-sharepoint.read.all': ['auditlogsquery.read.all']
   };
   return (broader[s] || []).some((b) => all.indexOf(b) >= 0);
 }
