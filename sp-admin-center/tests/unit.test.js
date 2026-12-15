@@ -2941,6 +2941,35 @@ test('site owners: group sites from the group, others from the Owners group, cac
   await assert.rejects(O.readSiteOwners(c, api, undefined, [ORIGIN + '/sites/hr'], {}, { shouldStop: () => true }), (e) => e.name === 'CancelledError' || /cancel/i.test(String(e)));
 });
 
+test('permission matrix speed: two at a time, groups read once, slim item fields, estimates', async () => {
+  // inPairs: order kept, never more than two running, first error stops.
+  let running = 0, peak = 0;
+  const out = await PM.inPairs([30, 10, 20, 5, 1], async (ms, k) => { running++; peak = Math.max(peak, running); await new Promise((r) => setTimeout(r, ms)); running--; return k; });
+  assert.deepStrictEqual(out, [0, 1, 2, 3, 4]);
+  assert.strictEqual(peak, 2);
+  let after = 0;
+  await assert.rejects(PM.inPairs([1, 2, 3, 4, 5, 6], async (x) => { if (x === 2) throw new Error('boom'); await new Promise((r) => setTimeout(r, 5)); after++; }), /boom/);
+  assert.ok(after <= 2, 'stops soon after an error');
+  // A scan reads each SharePoint group once, even with objects read in parallel.
+  const { scanner, calls } = matrixTenant();
+  await scanner.scanSite({ url: ORIGIN + '/sites/m', title: 'M' }, [P_ANN, P_BOB, P_SG], { subsites: true, lists: true, depth: 'unique', noAccessRows: false }, () => false);
+  for (const id of [3, 4]) assert.strictEqual(calls.filter((u) => u.indexOf(`sitegroups/getbyid(${id})/users`) >= 0).length, 1, 'group ' + id + ' read once');
+  const lib = calls.filter((u) => /lists\(guid'd'\)\/items\?\$select/.test(u))[0];
+  assert.ok(lib && !/Title|FileLeafRef/.test(lib), 'library items: no Title or FileLeafRef: ' + lib);
+  assert.ok(calls.some((u) => /lists\(guid't'\)\/items\?\$select=Id,Title,/.test(u)), 'list items keep Title');
+  // Estimates from measured sites.
+  const t = {};
+  assert.strictEqual(PM.matrixEstimate(t, 'unique', false, 100, 'gentle'), undefined, 'nothing measured');
+  [2000, 4000, 3000].forEach((ms) => PM.addTiming(t, 'unique', false, ms));
+  assert.strictEqual(t.unique.sites, 3);
+  assert.strictEqual(Math.round(t.unique.ms), 3000);
+  assert.strictEqual(PM.matrixEstimate(t, 'unique', false, 100, 'gentle'), 100 * 3.5);
+  assert.ok(PM.matrixEstimate(t, 'unique', false, 100, 'normal') < 300);
+  assert.strictEqual(PM.matrixEstimate(t, 'unique', true, 100, 'gentle'), undefined, 'with subsites is measured separately');
+  for (let i = 0; i < 500; i++) PM.addTiming(t, 'lists', false, 1000);
+  assert.strictEqual(t.lists.sites, 200, 'average follows the last 200 sites');
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   let failed = 0;

@@ -445,7 +445,7 @@ export const AdminCenter: React.FC<IAdminCenterProps> = ({ client, graphClient, 
         <Dialog
           hidden={!confirmState}
           onDismiss={() => resolveConfirm(false)}
-          dialogContentProps={{ title: confirmState ? confirmState.o.title : '', subText: confirmState ? confirmState.o.message : '' }}
+          dialogContentProps={{ title: confirmState ? confirmState.o.title : '', subText: confirmState ? confirmState.o.message : '', styles: { subText: { whiteSpace: 'pre-line' } } }}
           modalProps={{ isBlocking: true }}
         >
           <DialogFooter>

@@ -37,8 +37,14 @@ import {
   MatrixObject,
   MatrixSpeed,
   PermissionMatrixScanner,
+  addTiming,
+  loadMatrixTiming,
+  MATRIX_GENTLE_PAUSE_S,
+  matrixEstimate,
+  MatrixTiming,
   remainingMatrix,
   saveMatrixJob,
+  saveMatrixTiming,
   saveSiteRows
 } from '../../services/PermissionMatrix';
 import { parseSiteUrls } from '../../services/SiteAdminBulk';
@@ -52,9 +58,8 @@ import { useSiteSource } from '../shared/siteSource';
 import { hasSubsites } from '../../services/siteSource';
 import { Card, Empty, Pill, StatTile, ViewHeader } from '../shared/ui';
 
-const GENTLE_PAUSE_MS = 500;
-/** Extra pause before every request in gentle mode (a single large site can take thousands). */
-const GENTLE_REQUEST_PAUSE_MS = 100;
+/** Pause between sites at Gentle speed; requests themselves are paced by SPClient. */
+const GENTLE_PAUSE_MS = MATRIX_GENTLE_PAUSE_S * 1000;
 const MAX_FAILS_IN_A_ROW = 8;
 const SAVE_EVERY_MS = 5000;
 const MAX_PRINCIPALS = 10;
@@ -62,6 +67,36 @@ const SHOW_MAX = 5000;
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type SiteRef = { url: string; title: string };
+
+function duration(sec: number): string {
+  if (sec < 90) {
+    return `${Math.max(1, Math.round(sec))} seconds`;
+  }
+  if (sec < 5400) {
+    return `${Math.round(sec / 60)} minutes`;
+  }
+  return `${(sec / 3600).toFixed(1)} hours`;
+}
+
+const DEPTH_NAMES: { [k in MatrixDepth]: string } = {
+  lists: 'Lists and libraries only',
+  unique: 'Down to objects with own permissions',
+  all: 'Every folder, file and item'
+};
+
+/** "Estimated time" per depth, from scans already run on this tenant in this browser. */
+function estimateText(t: MatrixTiming, depth: MatrixDepth, subsites: boolean, sites: number, speed: MatrixSpeed): string {
+  const lines = (['lists', 'unique', 'all'] as MatrixDepth[]).map((d) => {
+    const e = matrixEstimate(t, d, subsites, sites, speed);
+    return `${d === depth ? '▸ ' : '  '}${DEPTH_NAMES[d]}: ${e === undefined ? 'not measured yet' : `about ${duration(e)}`}`;
+  });
+  const any = lines.some((l) => l.indexOf('about') >= 0);
+  return (
+    `\n\nEstimated time for ${sites.toLocaleString()} site${sites === 1 ? '' : 's'} (${speed === 'gentle' ? 'Gentle' : 'Normal'}${subsites ? ', with subsites' : ''}):\n` +
+    lines.join('\n') +
+    (any ? '\nFrom the speed of your earlier scans; sites differ a lot in size.' : '\nMeasured as sites finish, so the next run shows real times. Lists and libraries only costs about the same as the Access report; a good first pass to find the sites worth a deep scan.')
+  );
+}
 type Scope = 'this' | 'list' | 'filter' | 'all';
 type ShowType = 'all' | 'sites' | 'lists' | 'Folder' | 'File' | 'Item';
 interface IPickedGroup {
@@ -268,7 +303,8 @@ export const PermissionMatrixView: React.FC = () => {
     runRef.current = token;
     setRunning(true);
     setMessage(undefined);
-    const scanner = new PermissionMatrixScanner(ctx.client, j.speed === 'gentle' ? GENTLE_REQUEST_PAUSE_MS : 0);
+    const scanner = new PermissionMatrixScanner(ctx.client);
+    const timing = await loadMatrixTiming();
     const queue = remainingMatrix(j);
     j.pending = [];
     let failsInARow = 0;
@@ -306,6 +342,7 @@ export const PermissionMatrixView: React.FC = () => {
             persist(false);
             continue;
           }
+          const t0 = Date.now();
           const res = await scanner.scanSite(sites[i], j.principals, later ? { ...j.options, subsites: true } : j.options, () => token.stop, (t) => mounted.current && setNow(t));
           // Written before the site counts as done, so a reload never loses a finished site.
           const ok = await saveSiteRows(j.id, i, res);
@@ -313,6 +350,9 @@ export const PermissionMatrixView: React.FC = () => {
             setStorageOk(false);
           }
           resultsRef.current[i] = res;
+          if (!later) {
+            addTiming(timing, j.options.depth, j.options.subsites, Date.now() - t0);
+          }
           j.failed = j.failed.filter((f) => f.i !== i);
           failsInARow = 0;
         } catch (e) {
@@ -346,6 +386,7 @@ export const PermissionMatrixView: React.FC = () => {
     };
     // Holding a lock keeps the browser from freezing a background tab while the scan runs.
     await keepAwake('matrix', () => Promise.all(j.speed === 'gentle' ? [worker()] : [worker(), worker()]));
+    void saveMatrixTiming(timing);
     j.finished = !queue.length && !j.pending.length;
     // Carries on by itself (on reconnect, or when the page is opened again) unless finished or stopped by you.
     j.autoResume = !j.finished && !token.user && (token.session || !token.reason);
@@ -401,6 +442,7 @@ export const PermissionMatrixView: React.FC = () => {
       const effective = principals.filter((p) => p.kind === 'user' && !p.groups);
       const options: IMatrixOptions = { subsites, lists, depth, noAccessRows };
       const skip = (scope === 'filter' || scope === 'all') && source.skipSubsites;
+      const timing = await loadMatrixTiming();
       const ok = await ctx.confirm({
         title: 'Build the permission matrix',
         message:
@@ -411,7 +453,8 @@ export const PermissionMatrixView: React.FC = () => {
           'One request per site, per list or library, per 5,000 items' +
           `${depth === 'lists' ? '' : ' and per object with its own permissions'}` +
           (effective.length ? `, plus one per such object for ${effective.length === 1 ? 'one person' : `${effective.length} people`} whose group memberships cannot be read` : '') +
-          `. ${speed === 'gentle' ? 'Gentle: one site at a time, with short pauses.' : 'Normal: two sites at a time.'} Large sites can take a while; progress is saved after every site, so you can stop, close the page and resume later.`,
+          `. ${speed === 'gentle' ? 'Gentle: one site at a time, with short pauses.' : 'Normal: two sites at a time.'} Large sites can take a while; progress is saved after every site, so you can stop, close the page and resume later.` +
+          estimateText(timing, depth, subsites && !skip, sites.length, speed),
         confirmText: 'Start'
       });
       if (!ok) {

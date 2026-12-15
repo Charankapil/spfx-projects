@@ -1,7 +1,6 @@
 import { CancelledError, entityOf, HttpError, nextLinkOf, odataString, rowsOf, SPClient, trimSlash } from '../core/SPClient';
 import { permissionLevel, toLogin } from './AdminApi';
-import { dropRecords, idbRequest, loadJobRecord, MATRIX_ROWS, openDb, saveJobRecord } from './jobStore';
-import { sleep } from '../core/timer';
+import { dropRecords, idbRequest, loadJobRecord, MATRIX_ROWS, openDb, readRecord, saveJobRecord, storeRecord } from './jobStore';
 
 /**
  * Permission matrix: for up to 10 people and groups, the access each one has on every site,
@@ -220,8 +219,31 @@ export interface IMatrixProgress {
   text: string;
 }
 
+/**
+ * `fn` over `items`, two at a time (the request client never runs more than two anyway), results
+ * in order. The first error stops both and is thrown.
+ */
+export async function inPairs<T, R>(items: T[], fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async (): Promise<void> => {
+    while (!failed && next < items.length) {
+      const k = next++;
+      try {
+        out[k] = await fn(items[k], k);
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
+    }
+  };
+  await Promise.all(items.length > 1 ? [worker(), worker()] : [worker()]);
+  return out;
+}
+
 export class PermissionMatrixScanner {
-  constructor(private client: SPClient, private pauseMs: number = 0) {}
+  constructor(private client: SPClient) {}
 
   /** Everything the principals can reach in one site collection. Throws CancelledError when stopped. */
   public async scanSite(
@@ -244,9 +266,6 @@ export class PermissionMatrixScanner {
       if (shouldStop()) {
         throw new CancelledError();
       }
-      if (this.pauseMs) {
-        await sleep(this.pauseMs);
-      }
       return this.client.get(url, { cacheTtlMs: 0 });
     };
     const keep = (cells: Array<IMatrixCell | null>): boolean => o.noAccessRows || cells.some((c) => !!c);
@@ -254,43 +273,43 @@ export class PermissionMatrixScanner {
     // Site collection admins (Full Control everywhere) and SharePoint group members, once per site collection.
     const admins = rowsOf<IRawMember>(await get(`${siteUrl}/_api/web/siteusers?$filter=IsSiteAdmin eq true&$select=LoginName,Title`)).map((a) => String(a.LoginName || ''));
     const adminHow = ps.map((p) => (p.kind === 'user' && !p.groups ? undefined : admins.map((a) => claimMatch(a, p)).filter((x) => !!x)[0]));
+    // SharePoint group members, read once per site collection (subsites share its groups).
     const members: { [id: number]: string[] | undefined } = {};
-    const loadGroups = async (ras: IRawRoleAssignment[]): Promise<void> => {
-      for (const a of ras) {
-        const m = a.Member;
-        if (!m || Number(m.PrincipalType) !== SP_GROUP) {
-          continue;
-        }
-        const id = Number(m.Id !== undefined ? m.Id : a.PrincipalId);
-        if (id in members) {
-          continue;
-        }
-        try {
-          members[id] = rowsOf<IRawMember>(await get(`${siteUrl}/_api/web/sitegroups/getbyid(${id})/users?$select=LoginName&$top=5000`)).map((u) => String(u.LoginName || ''));
-        } catch (e) {
-          if (e instanceof CancelledError || !(e instanceof HttpError)) {
-            throw e;
+    const reading: { [id: number]: Promise<void> } = {};
+    const loadGroup = (id: number, title: string): Promise<void> => {
+      if (!reading[id]) {
+        reading[id] = (async () => {
+          try {
+            members[id] = rowsOf<IRawMember>(await get(`${siteUrl}/_api/web/sitegroups/getbyid(${id})/users?$select=LoginName&$top=5000`)).map((u) => String(u.LoginName || ''));
+          } catch (e) {
+            if (e instanceof CancelledError || !(e instanceof HttpError)) {
+              delete reading[id];
+              throw e;
+            }
+            members[id] = undefined;
+            notes.push(`Members of SharePoint group "${title}" could not be read (${e.status}); access through it is not shown.`);
           }
-          members[id] = undefined;
-          notes.push(`Members of SharePoint group "${m.Title}" could not be read (${e.status}); access through it is not shown.`);
-        }
+        })();
       }
+      return reading[id];
+    };
+    const loadGroups = async (ras: IRawRoleAssignment[]): Promise<void> => {
+      const groups = ras
+        .filter((a) => a.Member && Number(a.Member.PrincipalType) === SP_GROUP)
+        .map((a) => {
+          const m = a.Member as IRawMember;
+          return { id: Number(m.Id !== undefined ? m.Id : a.PrincipalId), title: String(m.Title || '') };
+        });
+      await inPairs(groups, (g) => loadGroup(g.id, g.title));
     };
 
     /** Cells for one object with its own permissions. `apiPath` is relative to <web>/_api/ (e.g. "web", "web/lists(guid'…')"). */
     const ownCells = async (webUrl: string, apiPath: string): Promise<Array<IMatrixCell | null>> => {
       const ras = rowsOf<IRawRoleAssignment>(await get(`${webUrl}/_api/${apiPath}/${RA_QUERY}`));
       await loadGroups(ras);
-      const out: Array<IMatrixCell | null> = [];
-      for (let i = 0; i < ps.length; i++) {
-        const p = ps[i];
-        if (p.kind === 'user' && !p.groups) {
-          out.push(await this.effective(get, webUrl, apiPath, p));
-        } else {
-          out.push(evaluate(ras, p, (id) => members[id], adminHow[i]));
-        }
-      }
-      return out;
+      return inPairs(ps, async (p, i) =>
+        p.kind === 'user' && !p.groups ? this.effective(get, webUrl, apiPath, p) : evaluate(ras, p, (id) => members[id], adminHow[i])
+      );
     };
 
     // Webs: the root, then (optionally) every subsite, breadth first.
@@ -378,7 +397,8 @@ export class PermissionMatrixScanner {
       }
       // Every item's id, path and "own permissions" flag: 5,000 per request (paged by id, fine on large lists).
       const items: IRawItem[] = [];
-      let next: string | undefined = `${webUrl}/_api/${listPath}/items?$select=Id,Title,FileRef,FileLeafRef,FSObjType,HasUniqueRoleAssignments&$top=5000`;
+      // Only what is needed to place each item (Title only for list items, which have no file name).
+      let next: string | undefined = `${webUrl}/_api/${listPath}/items?$select=Id,${isLib ? '' : 'Title,'}FileRef,FSObjType,HasUniqueRoleAssignments&$top=5000`;
       while (next) {
         const page = await get(next);
         rowsOf<IRawItem>(page).forEach((it) => items.push(it));
@@ -390,13 +410,14 @@ export class PermissionMatrixScanner {
       // Objects with their own permissions first (a folder can come after its files in id order).
       const own: { [path: string]: Array<IMatrixCell | null> } = {};
       const uniqueItems = items.filter((it) => it.HasUniqueRoleAssignments);
-      for (let k = 0; k < uniqueItems.length; k++) {
-        const it = uniqueItems[k];
-        if (uniqueItems.length > 20 && k % 20 === 0) {
-          say(`${webUrl}: ${l.Title} (own permissions ${k.toLocaleString()} of ${uniqueItems.length.toLocaleString()})`);
-        }
+      let done = 0;
+      await inPairs(uniqueItems, async (it) => {
         own[String(it.FileRef || '').toLowerCase()] = await ownCells(webUrl, `${listPath}/items(${it.Id})`);
-      }
+        done++;
+        if (uniqueItems.length > 20 && done % 20 === 0) {
+          say(`${webUrl}: ${l.Title} (own permissions ${done.toLocaleString()} of ${uniqueItems.length.toLocaleString()})`);
+        }
+      });
       const rootLower = rootPath.toLowerCase();
       const inherited = (fileRef: string): Array<IMatrixCell | null> => {
         let p = parentPath(fileRef.toLowerCase());
@@ -596,4 +617,45 @@ export async function clearMatrixJob(): Promise<void> {
   } catch {
     /* nothing saved */
   }
+}
+
+// ---- timing, for the estimate before a run ------------------------------------------------
+
+/** Average time per site actually measured on this tenant, per depth (and with or without subsites). */
+export type MatrixTiming = { [depthKey: string]: { sites: number; ms: number } };
+
+const TIMING_KEY = 'spAdminCenter.matrix.timing.v1';
+/** Older measurements fade out: the average follows the last ~200 sites. */
+const TIMING_WINDOW = 200;
+/** Pause between sites at Gentle speed (seconds). */
+export const MATRIX_GENTLE_PAUSE_S = 0.5;
+
+export const timingKey = (depth: MatrixDepth, subsites: boolean): string => depth + (subsites ? '+subsites' : '');
+
+export async function loadMatrixTiming(): Promise<MatrixTiming> {
+  const t = await readRecord<MatrixTiming>(TIMING_KEY).catch(() => undefined);
+  return t && typeof t === 'object' ? t : {};
+}
+
+/** Adds one site's scan time (ms, without pauses) to `t` (changed in place). */
+export function addTiming(t: MatrixTiming, depth: MatrixDepth, subsites: boolean, ms: number): MatrixTiming {
+  const k = timingKey(depth, subsites);
+  const cur = t[k] || { sites: 0, ms: 0 };
+  const n = Math.min(cur.sites, TIMING_WINDOW - 1);
+  t[k] = { sites: n + 1, ms: (cur.ms * n + ms) / (n + 1) };
+  return t;
+}
+
+export function saveMatrixTiming(t: MatrixTiming): Promise<boolean> {
+  return storeRecord(TIMING_KEY, t);
+}
+
+/** Estimated seconds for `sites` sites, or undefined when this depth was never measured here. */
+export function matrixEstimate(t: MatrixTiming, depth: MatrixDepth, subsites: boolean, sites: number, speed: MatrixSpeed): number | undefined {
+  const m = t[timingKey(depth, subsites)];
+  if (!m || m.sites < 3) {
+    return undefined;
+  }
+  const per = m.ms / 1000;
+  return speed === 'gentle' ? sites * (per + MATRIX_GENTLE_PAUSE_S) : (sites * per) / 1.6;
 }
