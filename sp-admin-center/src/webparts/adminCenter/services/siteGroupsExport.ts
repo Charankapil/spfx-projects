@@ -54,20 +54,45 @@ export const SITE_HEADERS = [
 ];
 export const PERSON_HEADERS = ['Site URL', 'Site title', 'Membership from', 'Group', 'Role', 'Name', 'E-mail / UPN', 'User type'];
 
-/** Separator between people in one cell: a semicolon, which Outlook also accepts. */
-export const PEOPLE_SEPARATOR = ';';
+/** Separator between people in one cell: a semicolon (Outlook accepts it too) and a space. */
+export const PEOPLE_SEPARATOR = '; ';
 
-/** Just the e-mail address (UPN when there is none; the name for groups such as "Everyone"). */
+/** One line of text: no line breaks or tabs (they break rows in some tools), single spaces. */
+export function oneLine(value: string | undefined): string {
+  return String(value || '')
+    .replace(/[\r\n\t\u2028\u2029\u0085]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/** "Name <e-mail>"; just the e-mail when the name is the address, just the name for groups such as "Everyone". */
+export function personLabel(name: string | undefined, email: string | undefined): string {
+  // ; separates people and <> wraps the address, so they cannot appear inside a name.
+  const n = oneLine(name).replace(/;/g, ',').replace(/[<>]/g, '');
+  const e = oneLine(email).replace(/[;<>\s]/g, '');
+  if (!e) {
+    return n;
+  }
+  if (!n || n.toLowerCase() === e.toLowerCase()) {
+    return e;
+  }
+  return `${n} <${e}>`;
+}
+
 export function personText(p: IDirectoryObject): string {
-  return p.mail || p.userPrincipalName || p.displayName;
+  return personLabel(p.displayName, p.mail || p.userPrincipalName);
 }
 
 export function peopleText(people: IDirectoryObject[]): string {
-  return people.map(personText).join(PEOPLE_SEPARATOR);
+  return people.map(personText).filter((t) => !!t).join(PEOPLE_SEPARATOR);
 }
 
-/** Excel stops a cell at 32,767 characters and pushes the rest of a CSV cell onto the next row. */
-export const EXCEL_CELL_LIMIT = 32000;
+/**
+ * Longest text put in one cell before a list moves on to "(part 2)". Excel's hard limit is
+ * 32,767 characters (longer cells spill onto the next row when a CSV is opened); 8,000 keeps
+ * every cell readable and within what Excel, Excel online, Google Sheets and Power BI accept.
+ */
+export const EXCEL_CELL_LIMIT = 8000;
 
 /** Splits a list text into pieces of at most `limit` characters, only at separators. */
 export function splitList(text: string, limit: number, separator = PEOPLE_SEPARATOR): string[] {
@@ -92,22 +117,26 @@ export function splitList(text: string, limit: number, separator = PEOPLE_SEPARA
 }
 
 /**
- * Makes every cell fit in Excel: a column whose longest cell is too long is spread over
- * "Name", "Name (part 2)", "Name (part 3)"... columns, split between addresses, so no row
- * is ever broken and nothing is lost.
+ * Makes every cell fit: a column whose longest cell is too long is spread over
+ * "Name (part 1)", "Name (part 2)"... columns, split between people, so no row is ever
+ * broken and nothing is lost. Line breaks inside any cell become spaces.
  */
 export function fitForExcel(headers: string[], rows: unknown[][], limit = EXCEL_CELL_LIMIT): { headers: string[]; rows: unknown[][] } {
   const parts = headers.map((_, c) => rows.reduce((m: number, r) => {
     const v = r[c];
     return typeof v === 'string' && v.length > limit ? Math.max(m, splitList(v, limit).length) : m;
   }, 1));
+  rows = rows.map((r) => r.map((v) => (typeof v === 'string' && /[\r\n\t\u2028\u2029\u0085]/.test(v) ? oneLine(v) : v)));
   if (parts.every((n) => n === 1)) {
     return { headers, rows };
   }
   const outHeaders: string[] = [];
   headers.forEach((h, c) => {
-    outHeaders.push(h);
-    for (let k = 2; k <= parts[c]; k++) {
+    if (parts[c] === 1) {
+      outHeaders.push(h);
+      return;
+    }
+    for (let k = 1; k <= parts[c]; k++) {
       outHeaders.push(`${h} (part ${k})`);
     }
   });
@@ -196,7 +225,7 @@ export function siteGroupRows(
     const groupName = (role: 'owners' | 'members' | 'visitors'): string =>
       a.source === 'm365' ? (g ? g.displayName : 'Microsoft 365 group') : (role === 'owners' ? a.ownerGroup : role === 'members' ? a.memberGroup : a.visitorGroup) || '';
     const add = (people: IDirectoryObject[], role: string, group: string): void =>
-      people.forEach((p) => rows.push([s.url, s.title, sourceText(a), group, role, p.displayName, p.mail || p.userPrincipalName || '', userType(p)]));
+      people.forEach((p) => rows.push([s.url, s.title, sourceText(a), group, role, oneLine(p.displayName), oneLine(p.mail || p.userPrincipalName || ''), userType(p)]));
     add(a.owners, 'Owner', groupName('owners'));
     add(a.members, 'Member', groupName('members'));
     add(a.visitors, 'Visitor', groupName('visitors'));

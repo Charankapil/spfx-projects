@@ -1,7 +1,9 @@
 import * as React from 'react';
 import {
+  Checkbox,
   ChoiceGroup,
   DefaultButton,
+  Dropdown,
   DetailsList,
   DetailsListLayoutMode,
   IColumn,
@@ -19,6 +21,9 @@ import {
 import { CancelledError } from '../../core/SPClient';
 import { keepAwake, sleep } from '../../core/timer';
 import { downloadCsv } from '../../services/exportCsv';
+import { hasScope } from '../../services/GraphApi';
+import { fitForExcel, peopleText } from '../../services/siteGroupsExport';
+import { ISiteOwners, loadOwnersCache, OWNER_HEADERS, ownerCells, ownersKey, OwnersCache, readSiteOwners, sitesToRead } from '../../services/siteOwners';
 import {
   describeEntry,
   FILE_HEADERS,
@@ -40,12 +45,12 @@ import { csvSites, ICsvSites } from '../../services/siteSource';
 import styles from '../AdminCenter.module.scss';
 import { AuditPanel } from '../shared/AuditPanel';
 import { useAdmin } from '../shared/context';
-import { GraphGate } from '../shared/graph';
+import { GraphGate, useGraphScopes } from '../shared/graph';
 import { useSiteSource } from '../shared/siteSource';
 import { useAutoResume } from '../shared/useAutoResume';
 import { Card, Empty, Pill, StatTile, ViewHeader } from '../shared/ui';
 
-type Tab = 'files' | 'sites' | 'activity';
+type Tab = 'files' | 'sites' | 'report' | 'activity';
 
 /** External sharing: shared files, sharing settings and guests per site, and sharing activity. */
 export const ExternalSharingView: React.FC = () => {
@@ -56,11 +61,13 @@ export const ExternalSharingView: React.FC = () => {
       <Pivot selectedKey={tab} onLinkClick={(i) => i && setTab(i.props.itemKey as Tab)} aria-label="External sharing">
         <PivotItem headerText="Shared files" itemKey="files" />
         <PivotItem headerText="Sites & guests" itemKey="sites" />
+        <PivotItem headerText="Sites report (with owners)" itemKey="report" />
         <PivotItem headerText="Sharing activity" itemKey="activity" />
       </Pivot>
       <div style={{ marginTop: 12 }}>
         {tab === 'files' && <SharedFilesTab />}
         {tab === 'sites' && <SitesGuestsTab />}
+        {tab === 'report' && <SitesReportTab />}
         {tab === 'activity' && (
           <GraphGate scopes={[AUDIT_SCOPE]} feature="Sharing activity">
             <AuditPanel panel="sharing" presets={['external', 'sharing']} defaultPreset="external" externalOnly />
@@ -246,15 +253,16 @@ const SharedFilesTab: React.FC = () => {
     }
   };
 
-  const exportCsv = (): void => {
+  const exportCsv = async (): Promise<void> => {
     if (!cache) {
       return;
     }
-    downloadCsv(
-      'externally-shared-files.csv',
-      FILE_HEADERS,
-      filtered.map((f) => [f.title, f.folder ? 'Folder' : f.extension || 'File', f.url, f.siteUrl, f.siteTitle, f.modified ? f.modified.toISOString() : '', f.modifiedBy, whoSummary(cache.who[f.url])])
+    const owners = await loadOwnersCache().catch(() => ({} as OwnersCache));
+    const fitted = fitForExcel(
+      FILE_HEADERS.concat(OWNER_HEADERS),
+      filtered.map((f) => [f.title, f.folder ? 'Folder' : f.extension || 'File', f.url, f.siteUrl, f.siteTitle, f.modified ? f.modified.toISOString() : '', f.modifiedBy, whoSummary(cache.who[f.url])].concat(ownerCells(owners[ownersKey(f.siteUrl)])))
     );
+    downloadCsv('externally-shared-files.csv', fitted.headers, fitted.rows);
   };
 
   const columns: IColumn[] = [
@@ -627,6 +635,13 @@ const SitesGuestsTab: React.FC = () => {
     }
   };
 
+  const exportGuests = async (name: string): Promise<void> => {
+    const owners = await loadOwnersCache().catch(() => ({} as OwnersCache));
+    const rowsOut = guestCsvRows(shownGuests).map((r, k) => r.concat(ownerCells(owners[ownersKey(shownGuests[k].siteUrl)])));
+    const fitted = fitForExcel(GUEST_HEADERS.concat(OWNER_HEADERS), rowsOut);
+    downloadCsv(name, fitted.headers, fitted.rows);
+  };
+
   // Sharing settings from the CSV.
   const csvAll = csv ? csv.sites : [];
   const counts = [0, 1, 2, 3, 4].map((l) => csvAll.filter((s) => (s.sharing || 0) === l).length);
@@ -756,7 +771,7 @@ const SitesGuestsTab: React.FC = () => {
                   <DefaultButton onClick={discard}>Discard</DefaultButton>
                 </>
               )}
-              <PrimaryButton iconProps={{ iconName: 'ExcelDocument' }} onClick={() => downloadCsv(`guests-per-site${job.finished ? '' : '-partial'}.csv`, GUEST_HEADERS, guestCsvRows(shownGuests))} disabled={!shownGuests.length}>
+              <PrimaryButton iconProps={{ iconName: 'ExcelDocument' }} onClick={() => void exportGuests(`guests-per-site${job.finished ? '' : '-partial'}.csv`)} disabled={!shownGuests.length}>
                 Export CSV ({shownGuests.length.toLocaleString()})
               </PrimaryButton>
             </div>
@@ -789,6 +804,298 @@ const SitesGuestsTab: React.FC = () => {
             </>
           ) : (
             <Empty text={guests.length ? 'Nothing matches.' : running ? 'No guests found yet.' : 'No guests found.'} />
+          )}
+        </Card>
+      )}
+    </>
+  );
+};
+
+// ---- sites report (with owners) ----------------------------------------------------------
+
+interface IReportSite {
+  url: string;
+  title: string;
+  sharing: number;
+  files: number;
+  folders: number;
+  anyone: number;
+  externalPeople: string[];
+  guests: string[];
+  why: string[];
+}
+
+const SHOW_REPORT = 2000;
+
+const REPORT_HEADERS = ['Site URL', 'Site title', 'External sharing setting', 'Why listed', 'Shared files', 'Shared folders', 'With an Anyone link (read)', 'Guests (count)', 'Guests', 'External people in shared files'];
+
+/** Every site the other tabs found something on, with its owners. */
+const SitesReportTab: React.FC = () => {
+  const ctx = useAdmin();
+  const access = useGraphScopes();
+  const graphOk = !!access.scopes && hasScope(access.scopes, 'Group.Read.All');
+  const [files, setFiles] = React.useState<IFilesCache | undefined>();
+  const [guests, setGuests] = React.useState<{ job: IGuestJob; sites: SiteRef[] } | undefined>();
+  const [csv, setCsv] = React.useState<ICsvSites | undefined>();
+  const [owners, setOwners] = React.useState<OwnersCache>({});
+  const [loading, setLoading] = React.useState(true);
+  const [also, setAlso] = React.useState(0);
+  const [onlyNoOwner, setOnlyNoOwner] = React.useState(false);
+  const [query, setQuery] = React.useState('');
+  const [busy, setBusy] = React.useState<string | undefined>();
+  const [error, setError] = React.useState<string | undefined>();
+  const stopRef = React.useRef({ stop: false });
+  const mounted = React.useRef(true);
+
+  React.useEffect(() => {
+    Promise.all([
+      readRecord<IFilesCache>(FILES_KEY).catch(() => undefined),
+      loadJobRecord<IGuestJob>(JOB_KEY, SITES_KEY).catch(() => undefined),
+      csvSites(ctx.tenant, ctx.homeWebUrl).catch(() => undefined),
+      loadOwnersCache().catch(() => ({} as OwnersCache))
+    ]).then(([f, g, c, o]) => {
+      if (!mounted.current) {
+        return;
+      }
+      setFiles(f && Array.isArray(f.files) ? f : undefined);
+      setGuests(g);
+      setCsv(c);
+      setOwners(o);
+      setLoading(false);
+    });
+    return () => {
+      mounted.current = false;
+      stopRef.current.stop = true;
+    };
+  }, []);
+
+  const sites = React.useMemo((): IReportSite[] => {
+    const map: { [k: string]: IReportSite } = {};
+    const levelOf: { [k: string]: number } = {};
+    const titleOf: { [k: string]: string } = {};
+    (csv ? csv.sites : []).forEach((s) => {
+      levelOf[ownersKey(s.url)] = s.sharing || 0;
+      titleOf[ownersKey(s.url)] = s.title;
+    });
+    const site = (url: string, title: string): IReportSite => {
+      const k = ownersKey(url);
+      if (!map[k]) {
+        map[k] = { url: url.replace(/\/+$/, ''), title: title || titleOf[k] || url, sharing: levelOf[k] || 0, files: 0, folders: 0, anyone: 0, externalPeople: [], guests: [], why: [] };
+      }
+      return map[k];
+    };
+    const addWhy = (r: IReportSite, w: string): void => {
+      if (r.why.indexOf(w) < 0) {
+        r.why.push(w);
+      }
+    };
+    (files ? files.files : []).forEach((f) => {
+      if (!f.siteUrl) {
+        return;
+      }
+      const r = site(f.siteUrl, f.siteTitle);
+      addWhy(r, 'Shared files');
+      if (f.folder) {
+        r.folders++;
+      } else {
+        r.files++;
+      }
+      const w = files && files.who[f.url];
+      if (w && !isError(w)) {
+        if (w.entries.some((e) => e.how === 'Anyone link')) {
+          r.anyone++;
+        }
+        w.entries.forEach((e) => e.people.filter((p) => p.external).forEach((p) => {
+          const label = p.name;
+          if (r.externalPeople.indexOf(label) < 0) {
+            r.externalPeople.push(label);
+          }
+        }));
+      }
+    });
+    (guests ? guests.job.rows : []).forEach((g) => {
+      const r = site(g.siteUrl, g.siteTitle);
+      addWhy(r, 'Guests');
+      const label = g.email ? `${g.name} <${g.email}>` : g.name;
+      if (r.guests.indexOf(label) < 0) {
+        r.guests.push(label);
+      }
+    });
+    if (also && csv) {
+      csv.sites.filter((s) => (s.sharing || 0) >= also).forEach((s) => addWhy(site(s.url, s.title), `Setting: ${SHARING_LEVELS[s.sharing || 0]}`));
+    }
+    return Object.keys(map).map((k) => map[k]).sort((a, b) => b.anyone - a.anyone || b.guests.length - a.guests.length || b.files + b.folders - (a.files + a.folders) || a.url.localeCompare(b.url));
+  }, [files, guests, csv, also]);
+
+  const q = query.trim().toLowerCase();
+  const shown = sites.filter((r) => {
+    const o = owners[ownersKey(r.url)];
+    if (onlyNoOwner && !(o && o.from && !o.owners.length)) {
+      return false;
+    }
+    return !q || [r.url, r.title, o ? peopleText(o.owners) : ''].some((v) => v.toLowerCase().indexOf(q) >= 0);
+  });
+  const missing = sitesToRead(shown.map((r) => r.url), owners);
+
+  const readOwners = async (): Promise<void> => {
+    if (!missing.length) {
+      return;
+    }
+    const ok = await ctx.confirm({
+      title: 'Read site owners',
+      message: `Read the owners and site collection admins of ${missing.length.toLocaleString()} site${missing.length === 1 ? '' : 's'}: 2 to 3 requests each, one site at a time${graphOk ? ', plus one Microsoft Graph request per 20 Microsoft 365 groups' : ''}. You can stop at any time; what is read is kept for a week.`,
+      confirmText: 'Read owners'
+    });
+    if (!ok) {
+      return;
+    }
+    const token = { stop: false };
+    stopRef.current = token;
+    setError(undefined);
+    const cache = { ...owners };
+    try {
+      await keepAwake('siteOwners', () =>
+        readSiteOwners(ctx.client, ctx.api, graphOk ? ctx.graph : undefined, missing, cache, {
+          shouldStop: () => token.stop,
+          onProgress: (d, t) => {
+            if (mounted.current) {
+              setBusy(`Reading site owners… ${d.toLocaleString()} of ${t.toLocaleString()}`);
+              if (d % 10 === 0) {
+                setOwners({ ...cache });
+              }
+            }
+          }
+        })
+      );
+      ctx.log('External sharing: site owners', `${missing.length} sites`, true);
+    } catch (e) {
+      if (!(e instanceof CancelledError)) {
+        setError((e as Error).message || String(e));
+      }
+    } finally {
+      if (mounted.current) {
+        setOwners({ ...cache });
+        setBusy(undefined);
+      }
+    }
+  };
+
+  const exportCsv = (): void => {
+    const rows = shown.map((r) =>
+      [
+        r.url,
+        r.title,
+        r.sharing ? SHARING_LEVELS[r.sharing] : '',
+        r.why.join(', '),
+        String(r.files),
+        String(r.folders),
+        String(r.anyone),
+        String(r.guests.length),
+        r.guests.join('; '),
+        r.externalPeople.join('; ')
+      ].concat(ownerCells(owners[ownersKey(r.url)]))
+    );
+    const fitted = fitForExcel(REPORT_HEADERS.concat(OWNER_HEADERS), rows);
+    downloadCsv(`external-sharing-sites-with-owners-${new Date().toISOString().substring(0, 10)}.csv`, fitted.headers, fitted.rows);
+  };
+
+  const ownerText = (o: ISiteOwners | undefined, admins: boolean): React.ReactNode => {
+    if (!o) {
+      return <span className={styles.muted}>not read</span>;
+    }
+    const people = admins ? o.admins : o.owners;
+    if (!admins && o.from && !people.length) {
+      return <Pill kind="critical">No owners</Pill>;
+    }
+    const t = peopleText(people);
+    return <span title={t + (o.error && !admins ? ` (${o.error})` : '')}>{people.map((p) => p.displayName).join(', ') || (o.error && !admins ? o.error : '')}</span>;
+  };
+
+  const columns: IColumn[] = [
+    { key: 's', name: 'Site', minWidth: 180, maxWidth: 260, isResizable: true, onRender: (r: IReportSite) => <Link href={r.url} target="_blank" rel="noreferrer" title={r.url}>{r.title}</Link> },
+    { key: 'l', name: 'Sharing setting', minWidth: 110, maxWidth: 150, isResizable: true, onRender: (r: IReportSite) => (r.sharing ? SHARING_LEVELS[r.sharing] : '') },
+    { key: 'f', name: 'Shared items', minWidth: 80, maxWidth: 90, onRender: (r: IReportSite) => (r.files + r.folders ? (r.files + r.folders).toLocaleString() : '') },
+    { key: 'a', name: 'Anyone links', minWidth: 80, maxWidth: 90, onRender: (r: IReportSite) => (r.anyone ? <Pill kind="critical">{r.anyone}</Pill> : '') },
+    { key: 'g', name: 'Guests', minWidth: 60, maxWidth: 70, onRender: (r: IReportSite) => (r.guests.length ? <span title={r.guests.join('; ')}>{r.guests.length}</span> : '') },
+    { key: 'o', name: 'Site owners', minWidth: 200, isResizable: true, onRender: (r: IReportSite) => ownerText(owners[ownersKey(r.url)], false) },
+    { key: 'd', name: 'Site admins', minWidth: 160, isResizable: true, onRender: (r: IReportSite) => ownerText(owners[ownersKey(r.url)], true) }
+  ];
+
+  if (loading) {
+    return <ProgressIndicator label="Reading the saved results…" />;
+  }
+  const noSource = !files && !guests;
+  const readCount = shown.filter((r) => owners[ownersKey(r.url)]).length;
+  const noOwner = sites.filter((r) => { const o = owners[ownersKey(r.url)]; return o && o.from && !o.owners.length; }).length;
+
+  return (
+    <>
+      <Card title="Sites with external sharing, and who owns them">
+        <p className={styles.muted} style={{ marginTop: 0 }}>
+          Every site collection where <strong>Shared files</strong> found items shared outside the organisation or the <strong>Sites &amp; guests</strong> scan found guests
+          {files ? ` (files found ${formatDateTime(new Date(files.at))}` : ''}
+          {files && guests ? '; ' : files ? ')' : guests ? ' (' : ''}
+          {guests ? `guests scan of ${formatDateTime(new Date(guests.job.started))})` : ''}, with its owners and site collection admins. Owners of Microsoft 365 group sites come from the group; others from the site’s Owners group.
+        </p>
+        {noSource && <MessageBar messageBarType={MessageBarType.info}>Run “Find shared files” or the guests scan first (or include sites by their sharing setting below).</MessageBar>}
+        <div className={styles.filters}>
+          <Dropdown
+            className={styles.field}
+            label="Also include sites whose sharing setting is"
+            selectedKey={also}
+            options={[
+              { key: 0, text: 'Only sites found by the other tabs' },
+              { key: 4, text: 'Anyone' },
+              { key: 3, text: 'Anyone or New and existing guests' },
+              { key: 2, text: 'Any external sharing' }
+            ]}
+            onChange={(_, o) => o && setAlso(Number(o.key))}
+            disabled={!csv || !csv.sharingKnown}
+            styles={{ root: { minWidth: 300 } }}
+          />
+        </div>
+        {csv && !csv.sharingKnown && <p className={styles.muted} style={{ fontSize: 12 }}>The imported CSV has no external sharing column, so sites cannot be added by their setting.</p>}
+        <div className={styles.actions} style={{ marginTop: 10 }}>
+          <PrimaryButton iconProps={{ iconName: 'People' }} onClick={readOwners} disabled={!!busy || !missing.length}>
+            {missing.length ? `Read owners of ${missing.length.toLocaleString()} site${missing.length === 1 ? '' : 's'}` : 'Owners read'}
+          </PrimaryButton>
+          {busy && (
+            <DefaultButton iconProps={{ iconName: 'Pause' }} onClick={() => (stopRef.current.stop = true)}>
+              Stop
+            </DefaultButton>
+          )}
+          <PrimaryButton iconProps={{ iconName: 'ExcelDocument' }} onClick={exportCsv} disabled={!shown.length}>
+            Export CSV ({shown.length.toLocaleString()})
+          </PrimaryButton>
+        </div>
+        {!graphOk && access.scopes && <p className={styles.muted} style={{ fontSize: 12 }}>Microsoft 365 group owners need the Group.Read.All permission; without it the site’s Owners group is shown (it holds the group’s owners as one entry).</p>}
+      </Card>
+      {error && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setError(undefined)}>
+          {error}
+        </MessageBar>
+      )}
+      {busy && <ProgressIndicator label={busy} />}
+      {sites.length > 0 && (
+        <Card title={`${sites.length.toLocaleString()} site${sites.length === 1 ? '' : 's'}`}>
+          <div className={styles.statGrid}>
+            <StatTile icon="Globe" label="Sites" value={sites.length.toLocaleString()} tone="brand" onClick={() => setOnlyNoOwner(false)} />
+            <StatTile icon="Link" label="With Anyone links" value={sites.filter((r) => r.anyone).length.toLocaleString()} tone={sites.some((r) => r.anyone) ? 'critical' : undefined} />
+            <StatTile icon="People" label="With guests" value={sites.filter((r) => r.guests.length).length.toLocaleString()} />
+            <StatTile icon="Contact" label="Owners read" value={`${readCount.toLocaleString()} of ${shown.length.toLocaleString()}`} />
+            <StatTile icon="Warning" label="No owners" value={noOwner.toLocaleString()} tone={noOwner ? 'critical' : undefined} onClick={() => setOnlyNoOwner(true)} />
+          </div>
+          <div className={styles.filters} style={{ marginTop: 10 }}>
+            <Checkbox label="Only sites without owners" checked={onlyNoOwner} onChange={(_, v) => setOnlyNoOwner(!!v)} />
+            <SearchBox placeholder="Find a site or owner" value={query} onChange={(_, v) => setQuery(v || '')} styles={{ root: { width: 300 } }} />
+          </div>
+          {shown.length ? (
+            <>
+              <DetailsList items={shown.slice(0, SHOW_REPORT)} columns={columns} selectionMode={SelectionMode.none} layoutMode={DetailsListLayoutMode.justified} compact />
+              {shown.length > SHOW_REPORT && <p className={styles.muted}>Showing {SHOW_REPORT.toLocaleString()} of {shown.length.toLocaleString()}; the export has all of them.</p>}
+            </>
+          ) : (
+            <Empty text="Nothing matches." />
           )}
         </Card>
       )}

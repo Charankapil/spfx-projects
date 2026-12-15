@@ -1834,9 +1834,9 @@ test('sites & groups: group directory and export rows (per site and per person)'
   assert.strictEqual(bySite.length, 4);
   assert.strictEqual(bySite[0].length, SGX.SITE_HEADERS.length);
   const col = (row, name) => row[SGX.SITE_HEADERS.indexOf(name)];
-  assert.deepStrictEqual([col(bySite[0], 'Membership from'), col(bySite[0], 'Group name'), col(bySite[0], 'Owners (count)'), col(bySite[0], 'Members')], ['Microsoft 365 group', 'Finance', 1, 'ann@contoso.com;bob_ext#EXT#@contoso.onmicrosoft.com']);
+  assert.deepStrictEqual([col(bySite[0], 'Membership from'), col(bySite[0], 'Group name'), col(bySite[0], 'Owners (count)'), col(bySite[0], 'Members')], ['Microsoft 365 group', 'Finance', 1, 'Ann <ann@contoso.com>; Bob <bob_ext#EXT#@contoso.onmicrosoft.com>']);
   assert.deepStrictEqual([col(bySite[0], 'Visitors (count)'), col(bySite[0], 'Site admins')], ['', '']);
-  assert.deepStrictEqual([col(bySite[1], 'Membership from'), col(bySite[1], 'Microsoft 365 group'), col(bySite[1], 'Owners'), col(bySite[1], 'Members (count)'), col(bySite[1], 'Visitors'), col(bySite[1], 'Site admins')], ['SharePoint groups', 'No', 'ann@contoso.com', 1, 'Everyone except external users', 'ann@contoso.com']);
+  assert.deepStrictEqual([col(bySite[1], 'Membership from'), col(bySite[1], 'Microsoft 365 group'), col(bySite[1], 'Owners'), col(bySite[1], 'Members (count)'), col(bySite[1], 'Visitors'), col(bySite[1], 'Site admins')], ['SharePoint groups', 'No', 'Ann <ann@contoso.com>', 1, 'Everyone except external users', 'Ann <ann@contoso.com>']);
   assert.ok(/Teams channel site/.test(col(bySite[2], 'Note')));
   assert.deepStrictEqual([col(bySite[3], 'Owners (count)'), col(bySite[3], 'Note')], ['', 'Group not found (deleted?)']);
   const byPerson = SGX.siteGroupRows(sites, dir, accessOf, 'person');
@@ -1922,20 +1922,33 @@ test('sites: OneDrive personal sites are left out of every site list', async () 
 // ---------------------------------------------------------------- export: Excel limits
 
 test('export: long people cells are split between addresses into extra columns, never across rows', () => {
-  const many = Array.from({ length: 3000 }, (_, i) => `user${i}@contoso.com`).join(';');
+  const many = Array.from({ length: 3000 }, (_, i) => `user${i}@contoso.com`).join('; ');
   assert.ok(many.length > SGX.EXCEL_CELL_LIMIT);
   const parts = SGX.splitList(many, SGX.EXCEL_CELL_LIMIT);
   assert.ok(parts.length >= 2 && parts.every((p) => p.length <= SGX.EXCEL_CELL_LIMIT), String(parts.length));
-  assert.strictEqual(parts.join(';'), many, 'nothing lost, split only at separators');
+  assert.strictEqual(parts.join('; '), many, 'nothing lost, split only at separators');
   assert.ok(parts.every((p) => /^user\d+@contoso\.com/.test(p) && /@contoso\.com$/.test(p)));
   const fitted = SGX.fitForExcel(['Site URL', 'Members', 'Note'], [['https://a', many, 'x'], ['https://b', 'one@contoso.com', '']]);
-  assert.deepStrictEqual(fitted.headers, ['Site URL', 'Members', 'Members (part 2)', 'Note']);
-  assert.deepStrictEqual(fitted.rows[1], ['https://b', 'one@contoso.com', '', '']);
-  assert.strictEqual(fitted.rows[0].slice(1, 3).join(';'), many);
+  const n = fitted.headers.length - 2;
+  assert.ok(n >= 6, 'about 8,000 characters per part: ' + n);
+  assert.deepStrictEqual(fitted.headers, ['Site URL'].concat(Array.from({ length: n }, (_, k) => `Members (part ${k + 1})`), ['Note']));
+  assert.deepStrictEqual(fitted.rows[1], ['https://b', 'one@contoso.com'].concat(Array(n - 1).fill(''), ['']));
+  assert.strictEqual(fitted.rows[0].slice(1, 1 + n).filter((x) => x).join('; '), many);
   const csv = toCsv(fitted.headers, fitted.rows);
   assert.strictEqual(csv.split('\r\n').length, 3, 'one line per row');
   const same = SGX.fitForExcel(['A'], [['short']]);
   assert.deepStrictEqual(same, { headers: ['A'], rows: [['short']] });
+});
+
+test('export: people as "Name <e-mail>", line breaks removed, never a broken row', () => {
+  assert.strictEqual(SGX.personLabel('Ann Lee', 'ann@contoso.com'), 'Ann Lee <ann@contoso.com>');
+  assert.strictEqual(SGX.personLabel('ann@contoso.com', 'ANN@contoso.com'), 'ANN@contoso.com', 'no repeat when the name is the address');
+  assert.strictEqual(SGX.personLabel('Everyone except external users', ''), 'Everyone except external users');
+  assert.strictEqual(SGX.personLabel('Lee;\r\n Ann <x>', ' ann@contoso.com\n'), 'Lee, Ann x <ann@contoso.com>', 'separator, brackets and line breaks cleaned');
+  assert.strictEqual(SGX.peopleText([{ id: '1', displayName: 'A', mail: 'a@c.com', type: 'user' }, { id: '2', displayName: 'B', userPrincipalName: 'b@c.com', type: 'user' }]), 'A <a@c.com>; B <b@c.com>');
+  const fitted = SGX.fitForExcel(['Site', 'Owners'], [['X\r\nY', 'Ann <a@c.com>']]);
+  assert.deepStrictEqual(fitted, { headers: ['Site', 'Owners'], rows: [['X Y', 'Ann <a@c.com>']] });
+  assert.strictEqual(toCsv(fitted.headers, fitted.rows).split('\r\n').length, 2);
 });
 
 test('release fixes: OneDrive check is anchored, root-site locks show the banner, paths with # are encoded, ; cells are quoted', () => {
@@ -2137,7 +2150,7 @@ test('subsites: tree walked level by level, parents before children; storage fro
   assert.strictEqual(rows[0].length, SX.SUBSITE_HEADERS.length);
   assert.deepStrictEqual([col(rows[0], 'Permissions'), col(rows[0], 'Size (GB)'), col(rows[0], 'Note')], ['Top-level site', 1, 'Top-level site (size excludes subsites)']);
   assert.deepStrictEqual([col(rows[1], 'Permissions'), col(rows[1], 'Owners'), col(rows[1], 'Files')], ['Inherits from parent', '', 42]);
-  assert.deepStrictEqual([col(rows[2], 'Permissions'), col(rows[2], 'Owners group'), col(rows[2], 'Owners'), col(rows[2], 'Note'), col(rows[2], 'Last modified')], ['Unique', 'X Owners', 'ann@x.com', 'Size not available', '2026-10-01']);
+  assert.deepStrictEqual([col(rows[2], 'Permissions'), col(rows[2], 'Owners group'), col(rows[2], 'Owners'), col(rows[2], 'Note'), col(rows[2], 'Last modified')], ['Unique', 'X Owners', 'Ann <ann@x.com>', 'Size not available', '2026-10-01']);
 });
 
 // ---------------------------------------------------------------- access report
@@ -2882,6 +2895,50 @@ test('audit log: a query is started, followed and its records read page by page 
   const G2 = src('services/GraphApi.ts');
   assert.ok(G2.GRAPH_PERMISSIONS.some((x) => x.scope === 'AuditLogsQuery-SharePoint.Read.All'));
   assert.ok(G2.hasScope(['AuditLogsQuery.Read.All'], 'AuditLogsQuery-SharePoint.Read.All'), 'the broader audit scope counts');
+});
+
+test('site owners: group sites from the group, others from the Owners group, cached a week', async () => {
+  const O = src('services/siteOwners.ts');
+  const G1 = '11111111-2222-3333-4444-555555555555';
+  const c = make(async (m, url) => {
+    const d = decodeURIComponent(url);
+    if (/\/sites\/team\/_api\/site/.test(d)) return json({ GroupId: G1 });
+    if (/_api\/site\?/.test(d)) return json({ GroupId: '00000000-0000-0000-0000-000000000000' });
+    return json({ error: { message: { value: 'no route' } } }, 404);
+  });
+  const ann = { displayName: 'Ann', mail: 'ann@contoso.com' };
+  const api = {
+    siteAccess: async (url) =>
+      /locked/.test(url)
+        ? { owners: [], members: [], visitors: [], error: 'No access to this site' }
+        : { owners: /team/.test(url) ? [{ displayName: 'Team Owners', mail: '' }] : [ann], members: [], visitors: [], admins: [{ displayName: 'Zoe', mail: 'zoe@contoso.com' }] }
+  };
+  const asked = [];
+  const graph = { ownersMany: async (ids) => { asked.push(...ids); return { [G1]: [{ displayName: 'Bob', mail: 'bob@contoso.com' }, ann] }; } };
+  const cache = {};
+  let progress = 0;
+  await O.readSiteOwners(c, api, graph, [ORIGIN + '/sites/team/', ORIGIN + '/sites/hr', ORIGIN + '/sites/locked'], cache, { onProgress: (d) => (progress = d) });
+  assert.strictEqual(progress, 3);
+  assert.deepStrictEqual(asked, [G1]);
+  const team = cache[O.ownersKey(ORIGIN + '/sites/TEAM')];
+  assert.strictEqual(team.from, 'Microsoft 365 group');
+  assert.deepStrictEqual(O.ownerCells(team), ['Microsoft 365 group', '2', 'Bob <bob@contoso.com>; Ann <ann@contoso.com>', 'Zoe <zoe@contoso.com>', '']);
+  assert.deepStrictEqual(O.ownerCells(cache[O.ownersKey(ORIGIN + '/sites/hr')]).slice(0, 3), ['SharePoint Owners group', '1', 'Ann <ann@contoso.com>']);
+  assert.deepStrictEqual(O.ownerCells(cache[O.ownersKey(ORIGIN + '/sites/locked')]), ['', '', '', '', 'No access to this site']);
+  assert.deepStrictEqual(O.ownerCells(undefined), ['', '', '', '', 'Owners not read']);
+  assert.strictEqual(O.OWNER_HEADERS.length, 5);
+  // Only missing or week-old sites are read again; duplicates once.
+  const now = Date.now();
+  cache[O.ownersKey(ORIGIN + '/sites/hr')].at = now - O.OWNERS_MAX_AGE_MS - 1;
+  assert.deepStrictEqual(O.sitesToRead([ORIGIN + '/sites/team', ORIGIN + '/sites/hr', ORIGIN + '/sites/HR/', ORIGIN + '/sites/new'], cache, now), [ORIGIN + '/sites/hr', ORIGIN + '/sites/new']);
+  // Graph failing keeps the Owners group and says so.
+  const c2 = {};
+  await O.readSiteOwners(c, api, { ownersMany: async () => { throw new Error('403'); } }, [ORIGIN + '/sites/team'], c2);
+  const t2 = c2[O.ownersKey(ORIGIN + '/sites/team')];
+  assert.strictEqual(t2.from, 'SharePoint Owners group');
+  assert.ok(/could not be read/.test(t2.error));
+  // Stop is honoured.
+  await assert.rejects(O.readSiteOwners(c, api, undefined, [ORIGIN + '/sites/hr'], {}, { shouldStop: () => true }), (e) => e.name === 'CancelledError' || /cancel/i.test(String(e)));
 });
 
 // ---------------------------------------------------------------- runner
