@@ -208,6 +208,8 @@ export interface IDirectoryObject {
   userPrincipalName?: string;
   userType?: string;
   type: 'user' | 'group' | 'servicePrincipal' | 'other';
+  /** SharePoint only: the Microsoft 365 group claim ("<group id>" or "<group id>_o" for its owners). */
+  groupClaim?: string;
 }
 
 export interface IM365Group {

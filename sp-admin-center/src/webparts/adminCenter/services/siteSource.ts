@@ -7,6 +7,8 @@ export interface ISourceSite {
   title: string;
   /** External sharing setting (SHARING_LEVELS index) when the CSV has that column. */
   sharing?: number;
+  /** Site template when the CSV has that column (e.g. GROUP#0). */
+  template?: string;
 }
 
 export interface ICsvSites {
@@ -50,6 +52,9 @@ export async function csvSites(tenant: TenantStore, homeWebUrl: string): Promise
     const site: ISourceSite = { url, title };
     if (snap.sh) {
       site.sharing = snap.sh[i] || 0;
+    }
+    if (tpl) {
+      site.template = tpl;
     }
     (state === 1 ? archived : sites).push(site);
   });

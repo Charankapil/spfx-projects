@@ -27,6 +27,8 @@ export interface ISiteAccess {
   visitorGroup?: string;
   truncated: boolean;
   error?: string;
+  /** Said in the Note column without hiding the counts. */
+  note?: string;
 }
 
 export function fromGroupMembership(m: IGroupMembership): ISiteAccess {
@@ -192,6 +194,9 @@ export function siteGroupRows(
       notes.push(a.error);
     } else if (a.truncated) {
       notes.push('Very large group: list truncated');
+    }
+    if (a && a.note) {
+      notes.push(a.note);
     }
     if (a && a.adminsError) {
       notes.push(a.adminsError);

@@ -2970,6 +2970,58 @@ test('permission matrix speed: two at a time, groups read once, slim item fields
   assert.strictEqual(t.lists.sites, 200, 'average follows the last 200 sites');
 });
 
+test('owners & members from the imported site list: group found in the Owners group, saved results reused', async () => {
+  const M = src('services/csvMembers.ts');
+  const X = src('services/siteGroupsExport.ts');
+  const { spPrincipal } = src('services/AdminApi');
+  const G = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const owner = spPrincipal({ Id: 9, Title: 'Team Owners', LoginName: 'c:0o.c|federateddirectoryclaimprovider|' + G.toUpperCase() + '_o', PrincipalType: 4 });
+  const member = spPrincipal({ Id: 10, Title: 'Team Members', LoginName: 'c:0o.c|federateddirectoryclaimprovider|' + G, PrincipalType: 4 });
+  assert.strictEqual(owner.groupClaim, G + '_o');
+  assert.strictEqual(spPrincipal({ Id: 1, Title: 'Ann', LoginName: 'i:0#.f|membership|ann@contoso.com', PrincipalType: 1 }).groupClaim, undefined);
+  const access = (owners, members) => ({ source: 'sharepoint', owners, members, visitors: [], truncated: false, ownerGroup: 'O', memberGroup: 'M' });
+  assert.strictEqual(M.groupIdOf(access([owner], [member])), G);
+  assert.strictEqual(M.groupIdOf(access([member], [])), undefined, 'a group added as a member of Owners does not make it a group site');
+  // One request per site through siteAccess; group id kept.
+  const calls = [];
+  const api = { siteAccess: async (url, admins) => { calls.push([url, admins]); return /team/.test(url) ? access([owner], [member]) : /locked/.test(url) ? { ...access([], []), error: 'No access to this site' } : access([{ displayName: 'Ann', mail: 'ann@contoso.com', type: 'user' }], []); } };
+  const team = await M.readSiteMembers(api, { url: ORIGIN + '/sites/team/', title: 'Team' }, true);
+  const hr = await M.readSiteMembers(api, { url: ORIGIN + '/sites/hr', title: 'HR' }, false);
+  const locked = await M.readSiteMembers(api, { url: ORIGIN + '/sites/locked', title: 'L' }, false);
+  assert.deepStrictEqual(calls, [[ORIGIN + '/sites/team', true], [ORIGIN + '/sites/hr', false], [ORIGIN + '/sites/locked', false]]);
+  assert.strictEqual(team.groupId, G);
+  assert.strictEqual(hr.groupId, undefined);
+  // Which sites to read: new, old, failed, or without admins when admins are wanted.
+  const now = Date.now();
+  const cache = {};
+  [team, hr, locked].forEach((e) => (cache[e.url.toLowerCase()] = e));
+  hr.at = now - 10 * 86400000;
+  const sites = [{ url: ORIGIN + '/sites/team' }, { url: ORIGIN + '/sites/HR/' }, { url: ORIGIN + '/sites/locked' }, { url: ORIGIN + '/sites/new' }];
+  assert.deepStrictEqual(M.membersToRead(sites, cache, now - 7 * 86400000, false), [1, 2, 3]);
+  assert.deepStrictEqual(M.membersToRead(sites, cache, now - 30 * 86400000, false), [2, 3]);
+  assert.deepStrictEqual(M.membersToRead([{ url: ORIGIN + '/sites/team' }, { url: ORIGIN + '/sites/hr' }], cache, 0, true), [1], 'hr was read without admins');
+  // Before Graph: SharePoint groups with a note, counts kept.
+  const row = M.csvSiteRow({ url: ORIGIN + '/sites/team', title: 'Team', template: 'GROUP#0' }, team);
+  assert.deepStrictEqual([row.groupConnected, row.groupId], [true, G]);
+  let out = X.siteGroupRows([row], {}, () => M.entryAccess(team, true), 'site')[0];
+  assert.strictEqual(out[9], 1, 'owners count shown');
+  assert.ok(/not read yet/.test(out[16]));
+  // Graph: the group's real owners and members replace them; admins kept.
+  team.access.admins = [{ displayName: 'Zoe', mail: 'zoe@contoso.com', type: 'user' }];
+  const asked = [];
+  const graph = { membershipMany: async (ids) => { asked.push(...ids); return { [G]: { owners: [{ displayName: 'Bob', mail: 'bob@contoso.com', type: 'user' }], members: [{ displayName: 'Ann', mail: 'ann@contoso.com', type: 'user' }, { displayName: 'Cy', mail: 'cy@contoso.com', type: 'user' }], truncated: false } }; } };
+  await M.readGroupMembers(graph, [team, hr], () => false);
+  assert.deepStrictEqual(asked, [G]);
+  assert.ok(team.graphAt);
+  out = X.siteGroupRows([row], { [G]: { displayName: 'Team', mail: 'team@contoso.com', visibility: 'Private', isTeam: true } }, () => M.entryAccess(team, true), 'site')[0];
+  assert.deepStrictEqual([out[3], out[5], out[9], out[10], out[11], out[15], out[16]], [out[3], 'Team', 1, 'Bob <bob@contoso.com>', 2, 'Zoe <zoe@contoso.com>', '']);
+  assert.ok(/365/.test(out[3]));
+  // Unread sites say so.
+  assert.ok(/Not read/.test(X.siteGroupRows([M.csvSiteRow({ url: ORIGIN + '/sites/new', title: 'N' }, undefined)], {}, () => undefined, 'site')[0][16]));
+  // A site list from the CSV carries the template.
+  assert.ok(/site\.template = tpl/.test(require('fs').readFileSync(require('path').join(__dirname, '..', 'src/webparts/adminCenter/services/siteSource.ts'), 'utf8')));
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   let failed = 0;

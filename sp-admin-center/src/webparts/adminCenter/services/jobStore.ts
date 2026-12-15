@@ -125,3 +125,37 @@ export async function saveJobRecord<J extends { saved: number }>(jobKey: string,
   job.saved = Date.now();
   return storeRecord(jobKey, job);
 }
+
+/** Saves many records in one transaction (IndexedDB only; false when it is unavailable). */
+export async function storeMany(entries: Array<[string, unknown]>): Promise<boolean> {
+  if (!entries.length) {
+    return true;
+  }
+  try {
+    await idbRequest(JOBS, 'readwrite', (s) => {
+      entries.forEach(([k, v]) => s.put(v, k));
+      return undefined;
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Every record whose key starts with `prefix` (IndexedDB only), in one request. */
+export async function readPrefix<T>(prefix: string): Promise<T[]> {
+  try {
+    const r = await idbRequest<T[]>(JOBS, 'readonly', (s) => s.getAll(IDBKeyRange.bound(prefix, prefix + '\uffff')) as IDBRequest<T[]>);
+    return Array.isArray(r) ? r : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function dropPrefix(prefix: string): Promise<void> {
+  try {
+    await idbRequest(JOBS, 'readwrite', (s) => s.delete(IDBKeyRange.bound(prefix, prefix + '\uffff')));
+  } catch {
+    /* nothing saved */
+  }
+}

@@ -11,6 +11,7 @@ import { useAdmin } from '../shared/context';
 import { getInventory, setInventory } from '../shared/inventory';
 import { graphErrorText, NeedsApproval, useGraphScopes } from '../shared/graph';
 import { Card, Empty, Pill, StatTile, ViewHeader } from '../shared/ui';
+import { CsvMembersCard } from './CsvMembersCard';
 
 type Show = 'all' | 'group' | 'nogroup' | 'channel';
 
@@ -328,7 +329,11 @@ export const SitesGroupsView: React.FC = () => {
         </MessageBar>
       )}
 
-      <Card>
+      <Card title="Owners & members of the imported site list (no search)">
+        <CsvMembersCard graphOk={graphOk} />
+      </Card>
+
+      <Card title="Or: live search of the tenant">
         <p className={styles.muted} style={{ marginTop: 0 }}>
           Site collections come from SharePoint search (pages of 500, about 35 requests for 17,000 sites), so they are the active SharePoint sites you can see; OneDrive sites, deleted and archived sites are not listed. Group names are one Microsoft Graph request per 999 groups. Nothing loads until you click.
         </p>

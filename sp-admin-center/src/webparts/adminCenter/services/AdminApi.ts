@@ -61,7 +61,8 @@ export function spPrincipal(u: IRawSpUser): IDirectoryObject | undefined {
     mail: u.Email || undefined,
     userPrincipalName: tail.indexOf('@') > 0 ? tail : undefined,
     userType: kind === 'Guest' ? 'Guest' : 'Member',
-    type: kind === 'Group' || kind === 'OrgWide' ? 'group' : 'user'
+    type: kind === 'Group' || kind === 'OrgWide' ? 'group' : 'user',
+    ...(login.toLowerCase().indexOf('federateddirectoryclaimprovider|') >= 0 ? { groupClaim: tail.toLowerCase() } : {})
   };
 }
 
