@@ -89,6 +89,31 @@ export function peopleText(people: IDirectoryObject[]): string {
   return people.map(personText).filter((t) => !!t).join(PEOPLE_SEPARATOR);
 }
 
+/** How people are written in a cell: "Name <e-mail>" or the e-mail address only. */
+export type PeopleFormat = 'name' | 'email';
+
+/** The address only; an entry with no address (e.g. "Everyone except external users") keeps its name. */
+export function emailText(p: IDirectoryObject): string {
+  const e = oneLine(p.mail || p.userPrincipalName).replace(/[;<>\s]/g, '');
+  return e || oneLine(p.displayName).replace(/;/g, ',');
+}
+
+/** E-mail addresses separated by "; ", each address once. */
+export function emailsText(people: IDirectoryObject[]): string {
+  const seen: { [k: string]: boolean } = {};
+  return people
+    .map(emailText)
+    .filter((t) => {
+      const k = t.toLowerCase();
+      if (!t || seen[k]) {
+        return false;
+      }
+      seen[k] = true;
+      return true;
+    })
+    .join(PEOPLE_SEPARATOR);
+}
+
 /**
  * Longest text put in one cell before a list moves on to "(part 2)". Excel's hard limit is
  * 32,767 characters (longer cells spill onto the next row when a CSV is opened); 8,000 keeps
@@ -177,9 +202,11 @@ export function siteGroupRows(
   sites: ISiteRow[],
   groups: { [id: string]: IGroupSummary },
   accessOf: (s: ISiteRow) => ISiteAccess | undefined,
-  layout: ExportLayout
+  layout: ExportLayout,
+  format: PeopleFormat = 'name'
 ): unknown[][] {
   const rows: unknown[][] = [];
+  const peopleCell = format === 'email' ? emailsText : peopleText;
   sites.forEach((s) => {
     const g = s.groupId ? groups[s.groupId] : undefined;
     const a = accessOf(s);
@@ -213,12 +240,12 @@ export function siteGroupRows(
         g ? g.visibility : '',
         g ? (g.isTeam ? 'Yes' : 'No') : '',
         a && !a.error ? a.owners.length : '',
-        a ? peopleText(a.owners) : '',
+        a ? peopleCell(a.owners) : '',
         a && !a.error ? a.members.length : '',
-        a ? peopleText(a.members) : '',
+        a ? peopleCell(a.members) : '',
         a && !a.error && a.source === 'sharepoint' ? a.visitors.length : '',
-        a ? peopleText(a.visitors) : '',
-        a && a.admins ? peopleText(a.admins) : '',
+        a ? peopleCell(a.visitors) : '',
+        a && a.admins ? peopleCell(a.admins) : '',
         notes.join('. ')
       ]);
       return;

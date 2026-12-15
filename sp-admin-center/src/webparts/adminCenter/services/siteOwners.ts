@@ -3,7 +3,7 @@ import { AdminApi } from './AdminApi';
 import { GraphApi, IDirectoryObject } from './GraphApi';
 import { readRecord, storeRecord } from './jobStore';
 import { realGuid } from './SearchApi';
-import { peopleText } from './siteGroupsExport';
+import { emailsText } from './siteGroupsExport';
 
 /**
  * Owners of site collections, for reports that list sites (external sharing).
@@ -120,12 +120,12 @@ export async function readSiteOwners(
   await saveOwnersCache(cache);
 }
 
-/** The owners of one site as cells: where from, count, people ("Name <e-mail>"), admins, note. */
+/** The owners of one site as cells: where from, count, owners' e-mail addresses, admins' addresses, note. */
 export function ownerCells(o: ISiteOwners | undefined): string[] {
   if (!o) {
     return ['', '', '', '', 'Owners not read'];
   }
-  return [o.from, o.from ? String(o.owners.length) : '', peopleText(o.owners), peopleText(o.admins), o.error || (o.from && !o.owners.length ? 'No owners' : '')];
+  return [o.from, o.from ? String(o.owners.length) : '', emailsText(o.owners), emailsText(o.admins), o.error || (o.from && !o.owners.length ? 'No owners' : '')];
 }
 
 export const OWNER_HEADERS = ['Owners from', 'Owners (count)', 'Site owners', 'Site collection admins', 'Owners note'];

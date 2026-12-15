@@ -41,7 +41,7 @@ import { formatDate, formatDateTime } from '../../services/format';
 import { dropRecords, loadJobRecord, readRecord, saveJobRecord, storeRecord } from '../../services/jobStore';
 import { AUDIT_SCOPE } from '../../services/PurviewAudit';
 import { lostSession, SESSION_PAUSE } from '../../services/session';
-import { csvSites, ICsvSites } from '../../services/siteSource';
+import { csvSites, ICsvSites, ISourceSite } from '../../services/siteSource';
 import styles from '../AdminCenter.module.scss';
 import { AuditPanel } from '../shared/AuditPanel';
 import { useAdmin } from '../shared/context';
@@ -117,10 +117,15 @@ const SharedFilesTab: React.FC = () => {
   const [kind, setKind] = React.useState<'all' | 'files' | 'folders' | 'anyone'>('all');
   const [query, setQuery] = React.useState('');
   const [open, setOpen] = React.useState<string | undefined>();
+  const [csv, setCsv] = React.useState<ICsvSites | undefined>();
+  const [onlyCsv, setOnlyCsv] = React.useState(true);
   const stopRef = React.useRef({ stop: false });
   const mounted = React.useRef(true);
 
   React.useEffect(() => {
+    csvSites(ctx.tenant, ctx.homeWebUrl)
+      .then((c) => mounted.current && setCsv(c))
+      .catch(() => undefined);
     readRecord<IFilesCache>(FILES_KEY)
       .then((c) => {
         if (c && mounted.current && Array.isArray(c.files)) {
@@ -196,7 +201,17 @@ const SharedFilesTab: React.FC = () => {
     setBusy(undefined);
   };
 
-  const rows = cache ? cache.files : [];
+  // Sites of the imported site list (archived and deleted ones are not in it).
+  const csvIndex = React.useMemo(() => {
+    const m: { [url: string]: ISourceSite } = {};
+    (csv ? csv.sites : []).forEach((x) => (m[x.url.replace(/\/+$/, '').toLowerCase()] = x));
+    return m;
+  }, [csv]);
+  const inCsv = (f: ISharedFile): ISourceSite | undefined => csvIndex[f.siteUrl.replace(/\/+$/, '').toLowerCase()];
+  const useCsv = !!csv && onlyCsv;
+  const allRows = cache ? cache.files : [];
+  const rows = useCsv ? allRows.filter((f) => !!inCsv(f)) : allRows;
+  const outside = csv ? allRows.filter((f) => !inCsv(f)).length : 0;
   const q = query.trim().toLowerCase();
   const filtered = rows.filter((f) => {
     const w = cache && cache.who[f.url];
@@ -259,8 +274,11 @@ const SharedFilesTab: React.FC = () => {
     }
     const owners = await loadOwnersCache().catch(() => ({} as OwnersCache));
     const fitted = fitForExcel(
-      FILE_HEADERS.concat(OWNER_HEADERS),
-      filtered.map((f) => [f.title, f.folder ? 'Folder' : f.extension || 'File', f.url, f.siteUrl, f.siteTitle, f.modified ? f.modified.toISOString() : '', f.modifiedBy, whoSummary(cache.who[f.url])].concat(ownerCells(owners[ownersKey(f.siteUrl)])))
+      FILE_HEADERS.concat(['Site sharing setting (imported list)'], OWNER_HEADERS),
+      filtered.map((f) => {
+        const c = inCsv(f);
+        return [f.title, f.folder ? 'Folder' : f.extension || 'File', f.url, f.siteUrl, (c && c.title) || f.siteTitle, f.modified ? f.modified.toISOString() : '', f.modifiedBy, whoSummary(cache.who[f.url]), c ? (c.sharing ? SHARING_LEVELS[c.sharing] : '') : csv ? 'Not in the imported site list' : ''].concat(ownerCells(owners[ownersKey(f.siteUrl)]));
+      })
     );
     downloadCsv('externally-shared-files.csv', fitted.headers, fitted.rows);
   };
@@ -315,9 +333,11 @@ const SharedFilesTab: React.FC = () => {
       <Card title="Files and folders people outside the organisation can open">
         <p className={styles.muted} style={{ marginTop: 0 }}>
           Found through search (one request per 500 results), so it lists what you can open yourself and can be a little behind recent changes. Use “Show” to read exactly who can open an item and how (Anyone link, specific people, direct permission).
+          {csv ? ` Matched against the site list imported in the Tenant dashboard (data as of ${formatDateTime(csv.at)}): its titles and sharing settings are used, and items on sites that are not in it (archived, deleted, OneDrive or newer sites) can be left out.` : ''}
         </p>
         <div className={styles.filters}>
           <TextField label="Only this site (optional)" placeholder="https://contoso.sharepoint.com/sites/finance" value={site} onChange={(_, v) => setSite(v || '')} disabled={!!busy} styles={{ root: { width: 420 } }} />
+          {csv && <Checkbox label={`Only sites in the imported site list (${csv.sites.length.toLocaleString()} sites)`} checked={onlyCsv} onChange={(_, v) => setOnlyCsv(!!v)} />}
         </div>
         <div className={styles.actions} style={{ marginTop: 10 }}>
           <PrimaryButton iconProps={{ iconName: 'Search' }} onClick={find} disabled={!!busy}>
@@ -338,7 +358,7 @@ const SharedFilesTab: React.FC = () => {
       {busy && <ProgressIndicator label={busy} />}
       {cache && (
         <Card
-          title={`${rows.length.toLocaleString()} shared item${rows.length === 1 ? '' : 's'}${cache.site ? ` in ${cache.site}` : ''} · found ${formatDateTime(new Date(cache.at))}`}
+          title={`${rows.length.toLocaleString()} shared item${rows.length === 1 ? '' : 's'}${cache.site ? ` in ${cache.site}` : ''}${useCsv ? ' on sites of the imported list' : ''} · found ${formatDateTime(new Date(cache.at))}`}
           right={
             <div className={styles.actions}>
               <DefaultButton iconProps={{ iconName: 'People' }} onClick={loadAll} disabled={!!busy || !filtered.some((f) => !cache.who[f.url])}>
@@ -350,6 +370,11 @@ const SharedFilesTab: React.FC = () => {
             </div>
           }
         >
+          {useCsv && outside > 0 && (
+            <MessageBar messageBarType={MessageBarType.info}>
+              {outside.toLocaleString()} item{outside === 1 ? '' : 's'} on sites that are not in the imported site list {outside === 1 ? 'is' : 'are'} left out (untick “Only sites in the imported site list” to see {outside === 1 ? 'it' : 'them'}).
+            </MessageBar>
+          )}
           {cache.truncated && <MessageBar messageBarType={MessageBarType.warning}>Only the first {rows.length.toLocaleString()} were read; narrow it to one site for the rest.</MessageBar>}
           <div className={styles.statGrid}>
             <StatTile icon="Page" label="Files" value={rows.filter((f) => !f.folder).length.toLocaleString()} tone="brand" onClick={() => setKind('files')} />
@@ -451,6 +476,7 @@ const SitesGuestsTab: React.FC = () => {
   const [csv, setCsv] = React.useState<ICsvSites | undefined | null>(null);
   const [level, setLevel] = React.useState<number | undefined>();
   const [siteFilter, setSiteFilter] = React.useState('');
+  const [skipOff, setSkipOff] = React.useState(true);
   const [speed, setSpeed] = React.useState<'gentle' | 'normal'>('gentle');
   const [job, setJob] = React.useState<IGuestJob | undefined>();
   const sitesRef = React.useRef<SiteRef[]>([]);
@@ -588,6 +614,12 @@ const SitesGuestsTab: React.FC = () => {
     setBusy('Preparing…');
     try {
       const src = await source.load(siteFilter.trim().toLowerCase(), setBusy);
+      // Sites the imported list says allow no external sharing cannot have guests with access.
+      const off = skipOff ? src.sites.filter((s) => s.sharing === 1).length : 0;
+      if (off) {
+        src.sites = src.sites.filter((s) => s.sharing !== 1);
+        src.from += `; ${off.toLocaleString()} site${off === 1 ? '' : 's'} with external sharing off left out`;
+      }
       if (!src.sites.length) {
         setMessage({ kind: MessageBarType.warning, text: 'No sites match.' });
         return;
@@ -714,6 +746,15 @@ const SitesGuestsTab: React.FC = () => {
           Lists every external person added to each site collection and how: SharePoint group, direct permission, sharing links, or site admin. One request per site (plus one where guests are found). You need access to the sites; the ones you cannot open are listed as failed.
         </p>
         {source.render(!canEdit, '')}
+        {csv && csv.sharingKnown && (
+          <Checkbox
+            label={`Skip sites whose external sharing is off in the imported list (“Only people in your organization”: ${counts[1].toLocaleString()} sites)`}
+            checked={skipOff}
+            onChange={(_, v) => setSkipOff(!!v)}
+            disabled={!canEdit}
+            styles={{ root: { marginTop: 8 } }}
+          />
+        )}
         <div className={styles.filters}>
           <TextField label="Only sites whose title or address contains (optional)" value={siteFilter} onChange={(_, v) => setSiteFilter(v || '')} disabled={!canEdit} styles={{ root: { width: 340 } }} />
           <ChoiceGroup

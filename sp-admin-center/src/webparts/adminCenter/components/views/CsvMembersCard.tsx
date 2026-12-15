@@ -3,7 +3,8 @@ import { Checkbox, ChoiceGroup, DefaultButton, Dropdown, MessageBar, MessageBarT
 import { CancelledError } from '../../core/SPClient';
 import { keepAwake, sleep } from '../../core/timer';
 import { clearMembersCache, csvSiteRow, entryAccess, IMembersEntry, loadMembersCache, MembersCache, membersToRead, readGroupMembers, readSiteMembers, saveMembers } from '../../services/csvMembers';
-import { downloadCsv } from '../../services/exportCsv';
+import { downloadTable } from '../../services/exportTable';
+import { useExportFormat } from '../shared/exportFormat';
 import { formatDateTime } from '../../services/format';
 import { IGroupSummary } from '../../services/GraphApi';
 import { dropRecords, loadJobRecord, saveJobRecord } from '../../services/jobStore';
@@ -58,6 +59,8 @@ export const CsvMembersCard: React.FC<{ graphOk: boolean }> = ({ graphOk }) => {
   const [admins, setAdmins] = React.useState(false);
   const [maxAge, setMaxAge] = React.useState(7);
   const [layout, setLayout] = React.useState<ExportLayout>('site');
+  const fmt = useExportFormat();
+  const [exporting, setExporting] = React.useState(false);
   const [running, setRunning] = React.useState(false);
   const [waiting, setWaiting] = React.useState(false);
   const [now, setNow] = React.useState<string | undefined>();
@@ -280,6 +283,19 @@ export const CsvMembersCard: React.FC<{ graphOk: boolean }> = ({ graphOk }) => {
   };
 
   const exportCsv = async (): Promise<void> => {
+    setExporting(true);
+    try {
+      await exportNow();
+    } catch (e) {
+      setMessage({ kind: MessageBarType.error, text: (e as Error).message || String(e) });
+    } finally {
+      if (mounted.current) {
+        setExporting(false);
+      }
+    }
+  };
+
+  const exportNow = async (): Promise<void> => {
     const sites = job ? jobSites : chosen();
     let names: { [id: string]: IGroupSummary } = {};
     if (graphOk) {
@@ -292,10 +308,10 @@ export const CsvMembersCard: React.FC<{ graphOk: boolean }> = ({ graphOk }) => {
     const rows = sites.map((s) => csvSiteRow(s, cacheRef.current[s.url.replace(/\/+$/, '').toLowerCase()]));
     const fitted = fitForExcel(
       layout === 'site' ? SITE_HEADERS : PERSON_HEADERS,
-      siteGroupRows(rows, names, (r) => entryAccess(cacheRef.current[r.url.toLowerCase()], graphOk), layout)
+      siteGroupRows(rows, names, (r) => entryAccess(cacheRef.current[r.url.toLowerCase()], graphOk), layout, fmt.people)
     );
     const stamp = new Date().toISOString().substring(0, 10);
-    downloadCsv(layout === 'site' ? `sites-owners-members-${stamp}.csv` : `sites-owners-members-people-${stamp}.csv`, fitted.headers, fitted.rows);
+    await downloadTable(layout === 'site' ? `sites-owners-members-${stamp}` : `sites-owners-members-people-${stamp}`, fmt.file, fitted.headers, fitted.rows, 'Owners and members');
   };
 
   const discard = async (): Promise<void> => {
@@ -415,8 +431,9 @@ export const CsvMembersCard: React.FC<{ graphOk: boolean }> = ({ graphOk }) => {
                   ]}
                   styles={{ flexContainer: { display: 'flex', gap: 16, flexWrap: 'wrap' } }}
                 />
-                <PrimaryButton iconProps={{ iconName: 'ExcelDocument' }} onClick={() => void exportCsv()}>
-                  Export CSV ({shown.length.toLocaleString()} sites{read.length < shown.length ? `, ${read.length.toLocaleString()} read` : ''})
+                {fmt.render(exporting)}
+                <PrimaryButton iconProps={{ iconName: 'ExcelDocument' }} onClick={() => void exportCsv()} disabled={exporting}>
+                  {exporting ? 'Exporting…' : fmt.file === 'xlsx' ? 'Export Excel' : 'Export CSV'} ({shown.length.toLocaleString()} sites{read.length < shown.length ? `, ${read.length.toLocaleString()} read` : ''})
                 </PrimaryButton>
               </div>
             </>

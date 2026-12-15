@@ -2,6 +2,8 @@ import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, DetailsList, DetailsListLayoutMode, Dropdown, IColumn, MessageBar, MessageBarType, Panel, PanelType, PrimaryButton, ProgressIndicator, SearchBox, SelectionMode } from '@fluentui/react';
 import { ISiteRow } from '../../models';
 import { downloadCsv } from '../../services/exportCsv';
+import { downloadTable } from '../../services/exportTable';
+import { useExportFormat } from '../shared/exportFormat';
 import { formatDate } from '../../services/format';
 import { hasScope, IDirectoryObject, IGroupMembership, IGroupSummary } from '../../services/GraphApi';
 import { ExportLayout, fitForExcel, fromGroupMembership, ISiteAccess, PERSON_HEADERS, SITE_HEADERS, siteGroupRows } from '../../services/siteGroupsExport';
@@ -39,6 +41,7 @@ export const SitesGroupsView: React.FC = () => {
   const [open, setOpen] = React.useState<ISiteRow | undefined>();
   const [layout, setLayout] = React.useState<ExportLayout>('site');
   const [includeAdmins, setIncludeAdmins] = React.useState(false);
+  const fmt = useExportFormat();
   const [exporting, setExporting] = React.useState<{ done: number; total: number } | undefined>();
   // Each export run has its own stop flag, so a failed or replaced run never keeps sending requests.
   const runRef = React.useRef<{ stop: boolean }>({ stop: false });
@@ -246,8 +249,8 @@ export const SitesGroupsView: React.FC = () => {
       const stoppedEarly = run.stop;
       const stamp = new Date().toISOString().substring(0, 10);
       // Cells longer than Excel allows are spread over extra "(part 2)" columns instead of breaking the row.
-      const fitted = fitForExcel(layout === 'site' ? SITE_HEADERS : PERSON_HEADERS, siteGroupRows(list, names, accessOf, layout));
-      downloadCsv(layout === 'site' ? `sites-owners-members-${stamp}.csv` : `sites-owners-members-people-${stamp}.csv`, fitted.headers, fitted.rows);
+      const fitted = fitForExcel(layout === 'site' ? SITE_HEADERS : PERSON_HEADERS, siteGroupRows(list, names, accessOf, layout, fmt.people));
+      await downloadTable(layout === 'site' ? `sites-owners-members-${stamp}` : `sites-owners-members-people-${stamp}`, fmt.file, fitted.headers, fitted.rows, 'Owners and members');
       ctx.log('Export sites with owners and members', `${list.length} sites, ${read} read`, true);
       ctx.notify(
         stoppedEarly
@@ -381,9 +384,10 @@ export const SitesGroupsView: React.FC = () => {
                 disabled={!!exporting}
                 styles={{ flexContainer: { display: 'flex', gap: 16, flexWrap: 'wrap' } }}
               />
+              {fmt.render(!!exporting)}
               <Checkbox label="Include site collection administrators (1 more request per site)" checked={includeAdmins} onChange={(_, v) => setIncludeAdmins(!!v)} disabled={!!exporting} />
               <PrimaryButton iconProps={{ iconName: 'ExcelDocument' }} onClick={exportMembership} disabled={!!exporting || !!loading}>
-                Export with owners &amp; members
+                Export with owners &amp; members ({fmt.file === 'xlsx' ? 'Excel' : 'CSV'})
               </PrimaryButton>
               {exporting && (
                 <DefaultButton
@@ -403,7 +407,7 @@ export const SitesGroupsView: React.FC = () => {
               />
             )}
             <p className={styles.muted} style={{ marginBottom: 0, fontSize: 12 }}>
-              People are listed by e-mail address, separated by semicolons. In the CSV, a cell too long for Excel continues in a &ldquo;(part 2)&rdquo; column so rows never break. Exports follow the filter below. Group-connected sites: owners and members of the Microsoft 365 group (Graph, 10 groups per request). Other sites: the people in the site&rsquo;s SharePoint Owners, Members and Visitors groups (one SharePoint request per site, at most 2 at a time).
+              People are listed by e-mail address (or as Name &lt;e-mail&gt;), separated by semicolons; CSV or Excel workbook. A list too long for one cell continues in &ldquo;(part 1)&rdquo;, &ldquo;(part 2)&rdquo; columns so rows never break. Exports follow the filter below. Group-connected sites: owners and members of the Microsoft 365 group (Graph, 10 groups per request). Other sites: the people in the site&rsquo;s SharePoint Owners, Members and Visitors groups (one SharePoint request per site, at most 2 at a time).
             </p>
           </Card>
 

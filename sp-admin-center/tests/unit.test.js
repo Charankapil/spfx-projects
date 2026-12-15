@@ -2922,8 +2922,8 @@ test('site owners: group sites from the group, others from the Owners group, cac
   assert.deepStrictEqual(asked, [G1]);
   const team = cache[O.ownersKey(ORIGIN + '/sites/TEAM')];
   assert.strictEqual(team.from, 'Microsoft 365 group');
-  assert.deepStrictEqual(O.ownerCells(team), ['Microsoft 365 group', '2', 'Bob <bob@contoso.com>; Ann <ann@contoso.com>', 'Zoe <zoe@contoso.com>', '']);
-  assert.deepStrictEqual(O.ownerCells(cache[O.ownersKey(ORIGIN + '/sites/hr')]).slice(0, 3), ['SharePoint Owners group', '1', 'Ann <ann@contoso.com>']);
+  assert.deepStrictEqual(O.ownerCells(team), ['Microsoft 365 group', '2', 'bob@contoso.com; ann@contoso.com', 'zoe@contoso.com', '']);
+  assert.deepStrictEqual(O.ownerCells(cache[O.ownersKey(ORIGIN + '/sites/hr')]).slice(0, 3), ['SharePoint Owners group', '1', 'ann@contoso.com']);
   assert.deepStrictEqual(O.ownerCells(cache[O.ownersKey(ORIGIN + '/sites/locked')]), ['', '', '', '', 'No access to this site']);
   assert.deepStrictEqual(O.ownerCells(undefined), ['', '', '', '', 'Owners not read']);
   assert.strictEqual(O.OWNER_HEADERS.length, 5);
@@ -3020,6 +3020,60 @@ test('owners & members from the imported site list: group found in the Owners gr
   assert.ok(/Not read/.test(X.siteGroupRows([M.csvSiteRow({ url: ORIGIN + '/sites/new', title: 'N' }, undefined)], {}, () => undefined, 'site')[0][16]));
   // A site list from the CSV carries the template.
   assert.ok(/site\.template = tpl/.test(require('fs').readFileSync(require('path').join(__dirname, '..', 'src/webparts/adminCenter/services/siteSource.ts'), 'utf8')));
+});
+
+test('export: e-mail addresses only, and an Excel workbook that opens', async () => {
+  const X = src('services/siteGroupsExport.ts');
+  const ppl = [
+    { displayName: 'Ann Smith', mail: 'ann@contoso.com', type: 'user' },
+    { displayName: 'Bob', userPrincipalName: 'bob@contoso.com', type: 'user' },
+    { displayName: 'ANN dup', mail: 'Ann@contoso.com', type: 'user' },
+    { displayName: 'Everyone except external users', type: 'group' }
+  ];
+  assert.strictEqual(X.emailsText(ppl), 'ann@contoso.com; bob@contoso.com; Everyone except external users', 'addresses only, each once; no-address entries keep their name');
+  const site = { url: ORIGIN + '/sites/a', title: 'A', template: 'STS#3', groupConnected: false, manageable: true };
+  const acc = { source: 'sharepoint', owners: ppl.slice(0, 1), members: ppl.slice(1, 2), visitors: [], truncated: false, admins: ppl.slice(0, 2) };
+  const e = X.siteGroupRows([site], {}, () => acc, 'site', 'email')[0];
+  assert.deepStrictEqual([e[10], e[12], e[15]], ['ann@contoso.com', 'bob@contoso.com', 'ann@contoso.com; bob@contoso.com']);
+  const n = X.siteGroupRows([site], {}, () => acc, 'site')[0];
+  assert.strictEqual(n[10], 'Ann Smith <ann@contoso.com>', 'Name <e-mail> stays available');
+
+  const XL = src('services/xlsx.ts');
+  assert.deepStrictEqual([0, 25, 26, 701, 702].map(XL.colName), ['A', 'Z', 'AA', 'ZZ', 'AAA']);
+  assert.strictEqual(XL.crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
+  const zlib = require('zlib');
+  const unzip = (buf) => {
+    const out = {};
+    const b = Buffer.from(buf);
+    let p = 0;
+    while (b.readUInt32LE(p) === 0x04034b50) {
+      const method = b.readUInt16LE(p + 8), crc = b.readUInt32LE(p + 14), size = b.readUInt32LE(p + 18), nlen = b.readUInt16LE(p + 26), xlen = b.readUInt16LE(p + 28);
+      const name = b.slice(p + 30, p + 30 + nlen).toString();
+      const body = b.slice(p + 30 + nlen + xlen, p + 30 + nlen + xlen + size);
+      const data = method === 8 ? zlib.inflateRawSync(body) : body;
+      assert.strictEqual(XL.crc32(new Uint8Array(data)), crc, 'crc of ' + name);
+      out[name] = data.toString('utf8');
+      p += 30 + nlen + xlen + size;
+    }
+    assert.strictEqual(b.readUInt32LE(b.length - 22), 0x06054b50, 'end of central directory');
+    assert.strictEqual(b.readUInt16LE(b.length - 12), Object.keys(out).length);
+    return out;
+  };
+  const headers = ['Site URL', 'Owners', 'Count'];
+  const rows = [[ORIGIN + '/sites/a', 'ann@contoso.com; bob@contoso.com', 2], ['=HYPERLINK("x")', 'A & B <c>\u0001', ''], [null, undefined, 3.5]];
+  for (const compress of [false, true]) {
+    const files = unzip(await XL.toXlsx(headers, rows, 'Owners and members', compress));
+    assert.deepStrictEqual(Object.keys(files).sort(), ['[Content_Types].xml', '_rels/.rels', 'xl/_rels/workbook.xml.rels', 'xl/styles.xml', 'xl/workbook.xml', 'xl/worksheets/sheet1.xml']);
+    const sheet = files['xl/worksheets/sheet1.xml'];
+    assert.ok(/<c r="A1" t="inlineStr" s="1"><is><t xml:space="preserve">Site URL<\/t>/.test(sheet), 'bold header');
+    assert.ok(/<c r="C2"><v>2<\/v><\/c>/.test(sheet), 'numbers as numbers');
+    assert.ok(sheet.indexOf('<t xml:space="preserve">=HYPERLINK(&quot;x&quot;)</t>') > 0 && sheet.indexOf('<f>') < 0, 'formula-looking text stays text');
+    assert.ok(sheet.indexOf('A &amp; B &lt;c&gt;</t>') > 0, 'escaped, control characters removed');
+    assert.ok(/<row r="4"><c r="C4"><v>3.5<\/v><\/c><\/row>/.test(sheet), 'empty cells left out');
+    assert.ok(/<autoFilter ref="A1:C4"\/>/.test(sheet) && /state="frozen"/.test(sheet));
+    assert.ok(/<sheet name="Owners and members"/.test(files['xl/workbook.xml']));
+  }
+  await assert.rejects(XL.toXlsx(['a'], { length: XL.XLSX_MAX_ROWS }), /Too many rows/);
 });
 
 // ---------------------------------------------------------------- runner
